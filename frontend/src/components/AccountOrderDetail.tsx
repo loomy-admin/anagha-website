@@ -165,6 +165,7 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
   const addressLines = formatOrderAddressLines(order.shipping_address);
   const savings = Number(order.promo?.discount || 0);
   const cancelled = order.status === 'cancelled';
+  const isCod = order.payment_provider === 'cod';
   const refundLabel = refundStatusLabel(order.refund_status);
 
   async function submitCancel() {
@@ -247,7 +248,9 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-t border-gray-100 pt-2">
-                <dt className="font-semibold text-[#032C5E]">Total paid</dt>
+                <dt className="font-semibold text-[#032C5E]">
+                  {isCod ? 'Total payable (COD)' : 'Total paid'}
+                </dt>
                 <dd className="font-bold text-[#222]">{formatDisplayPrice(order.amount)}</dd>
               </div>
             </dl>
@@ -292,7 +295,9 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
           {order.can_cancel_customer ? (
             <section className="bg-white border border-gray-100 rounded-xl p-5">
               <p className="text-sm text-gray-600 mb-3">
-                You can cancel this order while it is confirmed. The full amount, including shipping, is refunded to the original payment method.
+                {isCod
+                  ? 'You can cancel this Cash on Delivery order while it is confirmed.'
+                  : 'You can cancel this order while it is confirmed. The full amount, including shipping, is refunded to the original payment method.'}
               </p>
               <button
                 type="button"
@@ -332,9 +337,11 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
                 </p>
               ) : null}
               {refundLabel ? <p className="font-semibold text-[#032C5E]">{refundLabel}</p> : null}
-              <p className="text-gray-500">
-                Refunds go back to the original payment method and usually take 5–7 working days.
-              </p>
+              {!isCod ? (
+                <p className="text-gray-500">
+                  Refunds go back to the original payment method and usually take 5–7 working days.
+                </p>
+              ) : null}
             </div>
           ) : (
           <>
@@ -421,7 +428,9 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
             <h3 className="font-domine text-xl font-bold text-[#032C5E]">Cancel this order?</h3>
             <p className="mt-2 text-sm text-gray-600">
-              Tell us why you want to cancel. The jewellery will go back on sale and the payment will be refunded.
+              {isCod
+                ? 'Tell us why you want to cancel. The jewellery will go back on sale.'
+                : 'Tell us why you want to cancel. The jewellery will go back on sale and the payment will be refunded.'}
             </p>
             <div className="mt-4 space-y-2">
               {CANCEL_REASONS.map((reason) => (

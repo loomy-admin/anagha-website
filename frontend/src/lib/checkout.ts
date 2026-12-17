@@ -32,7 +32,7 @@ export type CheckoutSession = {
   /** Website bill page URL for iframe / open-in-tab */
   bill_url?: string | null;
   expires_at?: string | null;
-  payment_provider?: 'razorpay';
+  payment_provider?: 'razorpay' | 'cod';
   created_at?: string | null;
   items_amount?: number;
   shipping_amount?: number;
@@ -63,22 +63,27 @@ export type CheckoutSession = {
   can_cancel_admin?: boolean;
 };
 
-export type CheckoutPayment = {
-  mode: 'razorpay';
-  provider: 'razorpay';
-  keyId: string;
-  orderId: string;
-  amountPaise: number;
-  currency: string;
-  merchantTransactionId: string;
-  displayName: string;
-  redirectUrl: string;
-  prefill?: {
-    name?: string;
-    email?: string;
-    contact?: string;
-  };
-};
+export type CheckoutPayment =
+  | {
+      mode: 'razorpay';
+      provider: 'razorpay';
+      keyId: string;
+      orderId: string;
+      amountPaise: number;
+      currency: string;
+      merchantTransactionId: string;
+      displayName: string;
+      redirectUrl: string;
+      prefill?: {
+        name?: string;
+        email?: string;
+        contact?: string;
+      };
+    }
+  | {
+      mode: 'cod';
+      provider: 'cod';
+    };
 
 const CART_KEY = 'anagha_cart_v2';
 const LEGACY_CART_KEY = 'anagha_checkout_cart_v1';
@@ -227,6 +232,7 @@ export async function createCheckoutSession(input: {
   offer_code?: string;
   skip_offer?: boolean;
   skip_coupon?: boolean;
+  payment_method?: 'razorpay' | 'cod';
 }) {
   const tags = (input.tag_numbers?.length
     ? input.tag_numbers
@@ -249,6 +255,7 @@ export async function createCheckoutSession(input: {
   if (input.offer_code) payload.offer_code = input.offer_code;
   if (input.skip_offer) payload.skip_offer = true;
   if (input.skip_coupon) payload.skip_coupon = true;
+  if (input.payment_method) payload.payment_method = input.payment_method;
 
   const res = await fetch('/api/checkout/session', {
     method: 'POST',

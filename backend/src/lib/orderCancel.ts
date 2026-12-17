@@ -51,6 +51,15 @@ export function isPaidCancelled(session: SessionRow) {
   return session.status === 'cancelled' && Boolean(session.cancelledAt);
 }
 
+export function isCodOrder(session: SessionRow) {
+  const payload =
+    session.paymentPayload && typeof session.paymentPayload === 'object'
+      ? (session.paymentPayload as { provider?: unknown; mode?: unknown; payment_method?: unknown })
+      : null;
+  const raw = String(payload?.provider || payload?.mode || payload?.payment_method || '').toLowerCase();
+  return raw === 'cod' || String(session.razorpayPaymentId || '').startsWith('COD-');
+}
+
 function refundAmountInr(session: SessionRow) {
   const amount = Number(session.amount);
   if (!Number.isFinite(amount) || amount < 1) {
@@ -103,6 +112,9 @@ function refundStatusFromGateway(status: unknown) {
 
 export async function startOrderRefund(sessionId: string) {
   const session = await loadSession(sessionId);
+  if (isCodOrder(session)) {
+    throw httpError('Cash on Delivery orders do not have an online payment to refund', 409);
+  }
   if (!isPaidCancelled(session)) {
     throw httpError('Refund is only available after the order is cancelled', 409);
   }
@@ -269,8 +281,10 @@ export async function cancelPaidOrder(input: {
     }
   }
 
+  const codOrder = isCodOrder(session);
+
   if (isPaidCancelled(session)) {
-    if (session.refundStatus !== 'processed') {
+    if (!codOrder && session.refundStatus !== 'processed') {
       try {
         const refunded = await startOrderRefund(session.id);
         return { session: refunded, newlyCancelled: false };
@@ -291,7 +305,9 @@ export async function cancelPaidOrder(input: {
     );
   }
 
-  await assertPaymentMatchesOrder(session);
+  if (!codOrder) {
+    await assertPaymentMatchesOrder(session);
+  }
 
   const previousStatus = session.status;
   const now = new Date();
@@ -303,9 +319,9 @@ export async function cancelPaidOrder(input: {
       cancelReasonCode: reason.code,
       cancelReasonText: reason.text,
       cancelledBy: input.actor,
-      refundStatus: 'pending',
-      refundAmount: String(refundAmountInr(session)),
-      refundIdempotencyKey: idempotencyKeyFor(session.id),
+      refundStatus: codOrder ? null : 'pending',
+      refundAmount: codOrder ? null : String(refundAmountInr(session)),
+      refundIdempotencyKey: codOrder ? null : idempotencyKeyFor(session.id),
       refundError: null,
       updatedAt: now,
     })
@@ -346,6 +362,10 @@ export async function cancelPaidOrder(input: {
   }
 
   await restockCancelledSale(claimed);
+
+  if (codOrder) {
+    return { session: claimed, newlyCancelled: true };
+  }
 
   try {
     const refunded = await startOrderRefund(claimed.id);

@@ -47,6 +47,7 @@ export default function CheckoutForm() {
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [shippingMethods, setShippingMethods] = useState<ShippingMethod[]>([]);
   const [shippingMethodId, setShippingMethodId] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<'razorpay' | 'cod'>('razorpay');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -175,9 +176,19 @@ export default function CheckoutForm() {
         offer_code: applied.offer_code,
         skip_offer: applied.skip_offer,
         skip_coupon: applied.skip_coupon,
+        payment_method: paymentMethod,
       });
 
-      if (payment?.mode !== 'razorpay' || !session?.id) {
+      if (!session?.id) {
+        throw new Error('Checkout session could not be started');
+      }
+
+      if (paymentMethod === 'cod' || payment?.mode === 'cod' || session.status === 'paid') {
+        window.location.assign(`/checkout/thanks?session=${encodeURIComponent(session.id)}`);
+        return;
+      }
+
+      if (payment?.mode !== 'razorpay') {
         throw new Error('Razorpay checkout could not be started');
       }
 
@@ -318,6 +329,53 @@ export default function CheckoutForm() {
 
           <div className="rounded-xl border border-gray-100 bg-[#fafafa] p-5 space-y-3">
             <h2 className="text-sm font-bold text-[#032C5E] uppercase tracking-wide border-b border-gray-200 pb-2 mb-3">
+              Payment method
+            </h2>
+            <div className="space-y-3">
+              <label
+                className={`flex gap-3 p-3 rounded-lg border cursor-pointer transition-all ${
+                  paymentMethod === 'razorpay'
+                    ? 'border-teal-500 bg-teal-50/30 ring-1 ring-teal-500'
+                    : 'border-gray-200 hover:border-teal-200 bg-white'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="paymentMethod"
+                  className="mt-1 w-4 h-4 text-teal-600 border-gray-300 focus:ring-teal-500"
+                  checked={paymentMethod === 'razorpay'}
+                  onChange={() => setPaymentMethod('razorpay')}
+                />
+                <div className="flex-1 text-sm">
+                  <p className="font-bold text-gray-900">Pay Online (Razorpay)</p>
+                  <p className="text-gray-500 mt-0.5">UPI, Credit/Debit Cards, Netbanking &amp; Wallets</p>
+                </div>
+              </label>
+
+              <label
+                className={`flex gap-3 p-3 rounded-lg border cursor-pointer transition-all ${
+                  paymentMethod === 'cod'
+                    ? 'border-teal-500 bg-teal-50/30 ring-1 ring-teal-500'
+                    : 'border-gray-200 hover:border-teal-200 bg-white'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="paymentMethod"
+                  className="mt-1 w-4 h-4 text-teal-600 border-gray-300 focus:ring-teal-500"
+                  checked={paymentMethod === 'cod'}
+                  onChange={() => setPaymentMethod('cod')}
+                />
+                <div className="flex-1 text-sm">
+                  <p className="font-bold text-gray-900">Cash on Delivery (COD)</p>
+                  <p className="text-gray-500 mt-0.5">Pay with cash or UPI when your order is delivered</p>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-100 bg-[#fafafa] p-5 space-y-3">
+            <h2 className="text-sm font-bold text-[#032C5E] uppercase tracking-wide border-b border-gray-200 pb-2 mb-3">
               Contact Info
             </h2>
             <div className="flex justify-between gap-4 text-sm">
@@ -346,7 +404,13 @@ export default function CheckoutForm() {
             disabled={submitting}
             className="w-full sm:w-auto bg-[#f1592a] hover:bg-[#d94a1f] disabled:opacity-60 text-white font-bold text-[12px] uppercase tracking-widest px-10 py-3.5 rounded-full transition-colors"
           >
-            {submitting ? 'Starting payment…' : 'Pay securely'}
+            {submitting
+              ? paymentMethod === 'cod'
+                ? 'Placing order…'
+                : 'Starting payment…'
+              : paymentMethod === 'cod'
+                ? 'Place COD order'
+                : 'Pay securely'}
           </button>
         </div>
 

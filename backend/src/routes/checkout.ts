@@ -186,6 +186,17 @@ function promoFromPayload(payload: unknown) {
   return promo && typeof promo === 'object' ? promo : null;
 }
 
+function paymentProviderFor(row: typeof checkoutSessions.$inferSelect): 'razorpay' | 'cod' {
+  const payload =
+    row.paymentPayload && typeof row.paymentPayload === 'object'
+      ? (row.paymentPayload as { provider?: unknown; mode?: unknown; payment_method?: unknown })
+      : null;
+  const raw = String(payload?.provider || payload?.mode || payload?.payment_method || '').toLowerCase();
+  if (raw === 'cod') return 'cod';
+  if (String(row.razorpayPaymentId || '').startsWith('COD-')) return 'cod';
+  return 'razorpay';
+}
+
 function publicSession(row: typeof checkoutSessions.$inferSelect) {
   const tagNumbers = parseTagNumbers(row.tagNumber);
   const items = publicLineItems(row);
@@ -225,7 +236,7 @@ function publicSession(row: typeof checkoutSessions.$inferSelect) {
     delivered_at: row.deliveredAt,
     expires_at: row.expiresAt,
     created_at: row.createdAt,
-    payment_provider: 'razorpay' as const,
+    payment_provider: paymentProviderFor(row),
     ...publicCancelFields(row),
   };
 }
@@ -404,6 +415,10 @@ router.post('/session', requireCustomer, async (req: Request, res: Response) => 
     if (!name || !mobile) {
       return res.status(400).json({ error: 'Account is missing name or mobile' });
     }
+    const paymentMethod = String(req.body.payment_method || 'razorpay').trim().toLowerCase();
+    if (paymentMethod !== 'razorpay' && paymentMethod !== 'cod') {
+      return res.status(400).json({ error: 'Unsupported payment_method' });
+    }
 
     const sessionId = uuidv4();
     const receipt = `ANAGHA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -495,9 +510,24 @@ router.post('/session', requireCustomer, async (req: Request, res: Response) => 
         customerMobile: mobile,
         customerEmail: email || null,
         shippingAddress: selectedAddress,
-        paymentPayload: { cart_tags: uniqueTags, items: lines, promo },
+        paymentPayload:
+          paymentMethod === 'cod'
+            ? { mode: 'cod', provider: 'cod', payment_method: 'cod', cart_tags: uniqueTags, items: lines, promo }
+            : { cart_tags: uniqueTags, items: lines, promo },
         expiresAt,
       });
+
+      if (paymentMethod === 'cod') {
+        const codRef = `COD-${sessionId.slice(0, 8).toUpperCase()}`;
+        const { session: updated, newlyPaid } = await finalizePaidSession(sessionId, codRef);
+        if (newlyPaid) queuePaidEmails(updated);
+        return res.json({
+          data: {
+            session: await withDeliveryEta(updated),
+            payment: { mode: 'cod', provider: 'cod' },
+          },
+        });
+      }
 
       const rzp = await createRazorpayOrder({
         amountInr: amount,

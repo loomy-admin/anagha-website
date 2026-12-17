@@ -120,9 +120,13 @@ export default function CheckoutThanks() {
   const lines = session ? orderLineItems(session) : [];
   const deliveryLines = session ? formatOrderAddressLines(session.shipping_address) : [];
 
+  const isCod = session?.payment_provider === 'cod';
+
   return (
     <div className="max-w-4xl mx-auto px-4 py-16 text-center">
-      <p className="text-[11px] uppercase tracking-widest text-emerald-600 mb-3">Payment successful</p>
+      <p className="text-[11px] uppercase tracking-widest text-emerald-600 mb-3">
+        {isCod ? 'Order confirmed · Cash on Delivery' : 'Payment successful'}
+      </p>
       <h1 className="font-domine text-3xl text-[#032C5E] font-bold mb-4">Thank you</h1>
       <p className="text-sm text-gray-600 mb-2">
         Your order is placed. We will deliver it to your address.
@@ -159,7 +163,7 @@ export default function CheckoutThanks() {
           </div>
         ) : null}
         <div className="flex justify-between text-sm mb-2">
-          <span className="text-gray-500">Amount paid</span>
+          <span className="text-gray-500">{isCod ? 'Payable on delivery (COD)' : 'Amount paid'}</span>
           <span className="font-bold">{formatDisplayPrice(session?.amount)}</span>
         </div>
         {orderId ? (

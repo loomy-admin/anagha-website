@@ -69,10 +69,11 @@ function formatOrderBlock(order: CheckoutSession, heading: string): string {
     lines.push('Products: Jewellery purchase');
   }
 
+  const isCod = order.payment_provider === 'cod';
   const paymentParts: string[] = [
     `Total ${formatDisplayPrice(order.amount)}`,
-    order.payment_provider === 'razorpay' || !order.payment_provider ? 'Razorpay' : order.payment_provider,
-    order.status === 'cancelled' ? 'Cancelled' : 'Paid',
+    isCod ? 'Cash on Delivery (COD)' : 'Razorpay',
+    order.status === 'cancelled' ? 'Cancelled' : isCod ? 'Pay on delivery' : 'Paid',
   ];
   const discount = Number(order.promo?.discount || 0);
   if (order.items_amount != null && order.items_amount !== order.amount) {
