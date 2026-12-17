@@ -62,10 +62,6 @@ export default function FloatingActions() {
 
   useEffect(() => {
     const activePath = pathname || '';
-    if (!activePath.startsWith('/account')) {
-      return;
-    }
-
     let cancelled = false;
     const orderMatch = activePath.match(/^\/account\/orders\/([^/?#]+)/);
     const focusedOrderId = orderMatch ? decodeURIComponent(orderMatch[1]) : null;
@@ -188,12 +184,10 @@ export default function FloatingActions() {
   if (pathname?.startsWith('/upload')) return null;
 
   const phone = String(whatsapp || '').replace(/[^0-9]/g, '');
-  const cachedAccountHelp = pathname?.startsWith('/account') ? getLatestAccountWhatsAppContext() : null;
+  const cachedAccountHelp = getLatestAccountWhatsAppContext();
   const activeAccountHelp =
-    (pathname?.startsWith('/account') && accountHelp?.pathname === pathname && accountHelp.customer
-      ? accountHelp
-      : null) ||
-    (cachedAccountHelp?.pathname === pathname && cachedAccountHelp.customer ? cachedAccountHelp : null);
+    (accountHelp?.pathname === pathname && accountHelp.customer ? accountHelp : null) ||
+    (cachedAccountHelp?.customer ? cachedAccountHelp : null);
   const rawMessage = activeAccountHelp?.customer
     ? buildAccountWhatsAppMessage({
         pageUrl,
