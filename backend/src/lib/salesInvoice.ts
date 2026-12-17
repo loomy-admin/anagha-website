@@ -137,8 +137,9 @@ function numberToWords(num: number) {
   return `${result.trim()} Only`;
 }
 
-function rupee(n: number) {
-  return `₹${Number(n || 0).toLocaleString('en-IN', {
+function rupee(n: number, useRsFallback = false) {
+  const symbol = useRsFallback ? 'Rs. ' : '₹';
+  return `${symbol}${Number(n || 0).toLocaleString('en-IN', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`;
@@ -536,6 +537,8 @@ export async function renderInvoicePdf(
     doc.on('error', reject);
 
     const fonts = registerInvoiceFonts(doc);
+    const useRsFallback = fonts.regular === 'Helvetica';
+    const fmt = (n: number) => rupee(n, useRsFallback);
     const left = 30;
     const right = 565;
     const boxWidth = right - left;
@@ -647,7 +650,7 @@ export async function renderInvoicePdf(
       if (tagLine) {
         doc.font(fonts.regular).fontSize(8).text(tagLine, cols.desc, y + 16, { width: cols.descW - 6 });
       }
-      const amount = rupee(lineAmount(item));
+      const amount = fmt(lineAmount(item));
       doc.font(fonts.regular).fontSize(9);
       doc.text(String(lineQty(item)), cols.pcs, y + 5, { width: cols.pcsW, align: 'center' });
       doc.text(String(item.hsn || INVOICE_HSN), cols.hsn, y + 5, { width: cols.hsnW, align: 'center' });
@@ -660,7 +663,7 @@ export async function renderInvoicePdf(
     doc.font(fonts.bold).fontSize(9);
     doc.text('TOTAL', cols.desc, y + 5, { width: cols.descW - 6 });
     doc.text(String(model.pcsTotal), cols.pcs, y + 5, { width: cols.pcsW, align: 'center' });
-    doc.text(rupee(model.itemsTotal), cols.amount, y + 5, { width: cols.amountW, align: 'right' });
+    doc.text(fmt(model.itemsTotal), cols.amount, y + 5, { width: cols.amountW, align: 'right' });
     y += 22;
     doc.moveTo(left, y).lineTo(right, y).stroke('#000');
     cols.vLines.forEach((x) => {
@@ -668,14 +671,14 @@ export async function renderInvoicePdf(
     });
 
     const summaryRows: Array<{ label: string; value: string; bold?: boolean }> = [
-      { label: 'Gross Amount', value: rupee(model.itemsTotal), bold: true },
+      { label: 'Gross Amount', value: fmt(model.itemsTotal), bold: true },
     ];
-    if (model.discount) summaryRows.push({ label: 'Discount', value: `-${rupee(model.discount)}` });
-    if (model.shipping) summaryRows.push({ label: 'Shipping', value: rupee(model.shipping) });
-    summaryRows.push({ label: 'NET PAYABLE', value: rupee(model.grandTotal), bold: true });
-    if (model.cashAmount) summaryRows.push({ label: 'Cash', value: rupee(model.cashAmount) });
-    summaryRows.push({ label: 'Bank / UPI', value: rupee(model.bankAmount || model.grandTotal) });
-    summaryRows.push({ label: 'Total Received', value: rupee(model.received), bold: true });
+    if (model.discount) summaryRows.push({ label: 'Discount', value: `-${fmt(model.discount)}` });
+    if (model.shipping) summaryRows.push({ label: 'Shipping', value: fmt(model.shipping) });
+    summaryRows.push({ label: 'NET PAYABLE', value: fmt(model.grandTotal), bold: true });
+    if (model.cashAmount) summaryRows.push({ label: 'Cash', value: fmt(model.cashAmount) });
+    summaryRows.push({ label: 'Bank / UPI', value: fmt(model.bankAmount || model.grandTotal) });
+    summaryRows.push({ label: 'Total Received', value: fmt(model.received), bold: true });
 
     const summarySplitX = 372;
     const summaryRowH = 14;

@@ -530,9 +530,20 @@ export function deliveredHtml(session: Record<string, unknown>, items: LineItem[
 export function cancelledHtml(session: Record<string, unknown>, items: LineItem[] = []) {
   const view = orderView(session, items);
   const reason = sessionText(session, 'cancelReasonText', 'cancel_reason_text', 'cancelReason', 'cancel_reason');
+  const payload =
+    session.paymentPayload && typeof session.paymentPayload === 'object'
+      ? (session.paymentPayload as Record<string, unknown>)
+      : session.payment_payload && typeof session.payment_payload === 'object'
+        ? (session.payment_payload as Record<string, unknown>)
+        : null;
+  const isCod =
+    String(payload?.provider || payload?.mode || payload?.payment_method || '').toLowerCase() === 'cod' ||
+    sessionText(session, 'razorpayPaymentId', 'razorpay_payment_id').startsWith('COD-') ||
+    sessionText(session, 'payment_provider').toLowerCase() === 'cod';
   const refundStatus = sessionText(session, 'refundStatus', 'refund_status') || 'pending';
-  const refundCopy =
-    refundStatus === 'processed'
+  const refundCopy = isCod
+    ? 'This was a Cash on Delivery order, so no online payment was charged.'
+    : refundStatus === 'processed'
       ? 'Your refund has been processed to the original payment method.'
       : refundStatus === 'failed'
         ? 'The order is cancelled. Our team will complete the refund shortly.'
