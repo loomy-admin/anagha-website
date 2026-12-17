@@ -3,9 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useContactInfo } from '@/lib/contact';
-import { fetchMe, type WebsiteCustomer } from '@/lib/auth';
-import { fetchMyOrder, fetchMyOrders, type CheckoutSession } from '@/lib/checkout';
-import { buildAccountWhatsAppMessage } from '@/lib/whatsappHelp';
+import { fetchMe } from '@/lib/auth';
+import { fetchMyOrder, fetchMyOrders } from '@/lib/checkout';
+import {
+  ACCOUNT_WHATSAPP_CONTEXT_EVENT,
+  buildAccountWhatsAppMessage,
+  getLatestAccountWhatsAppContext,
+  type AccountWhatsAppContext,
+} from '@/lib/whatsappHelp';
 
 const STORAGE_KEY = 'anagha_floating_actions_pos';
 const MARGIN = 8;
@@ -49,12 +54,7 @@ export default function FloatingActions() {
   const [showTop, setShowTop] = useState(false);
   // Set after mount so server and client render the same link first.
   const [pageUrl, setPageUrl] = useState('');
-  const [accountHelp, setAccountHelp] = useState<{
-    pathname: string;
-    customer: WebsiteCustomer | null;
-    orders: CheckoutSession[];
-    focusedOrder: CheckoutSession | null;
-  } | null>(null);
+  const [accountHelp, setAccountHelp] = useState<AccountWhatsAppContext | null>(null);
 
   useEffect(() => {
     setPageUrl(window.location.href);
@@ -69,6 +69,14 @@ export default function FloatingActions() {
     let cancelled = false;
     const orderMatch = activePath.match(/^\/account\/orders\/([^/?#]+)/);
     const focusedOrderId = orderMatch ? decodeURIComponent(orderMatch[1]) : null;
+
+    const onContext = (event: Event) => {
+      const detail = (event as CustomEvent<AccountWhatsAppContext | null>).detail;
+      if (!cancelled && detail && detail.customer) {
+        setAccountHelp({ ...detail, pathname: activePath });
+      }
+    };
+    window.addEventListener(ACCOUNT_WHATSAPP_CONTEXT_EVENT, onContext);
 
     async function loadAccountContext() {
       try {
@@ -105,6 +113,7 @@ export default function FloatingActions() {
     void loadAccountContext();
     return () => {
       cancelled = true;
+      window.removeEventListener(ACCOUNT_WHATSAPP_CONTEXT_EVENT, onContext);
     };
   }, [pathname]);
 
@@ -179,8 +188,12 @@ export default function FloatingActions() {
   if (pathname?.startsWith('/upload')) return null;
 
   const phone = String(whatsapp || '').replace(/[^0-9]/g, '');
+  const cachedAccountHelp = pathname?.startsWith('/account') ? getLatestAccountWhatsAppContext() : null;
   const activeAccountHelp =
-    pathname?.startsWith('/account') && accountHelp?.pathname === pathname ? accountHelp : null;
+    (pathname?.startsWith('/account') && accountHelp?.pathname === pathname && accountHelp.customer
+      ? accountHelp
+      : null) ||
+    (cachedAccountHelp?.pathname === pathname && cachedAccountHelp.customer ? cachedAccountHelp : null);
   const rawMessage = activeAccountHelp?.customer
     ? buildAccountWhatsAppMessage({
         pageUrl,

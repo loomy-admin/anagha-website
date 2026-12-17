@@ -6,6 +6,28 @@ import { orderStatusLabel, refundStatusLabel } from '@/lib/orderStatus';
 
 const MAX_WHATSAPP_TEXT_LEN = 1800;
 
+export const ACCOUNT_WHATSAPP_CONTEXT_EVENT = 'anagha-account-whatsapp-context';
+
+export type AccountWhatsAppContext = {
+  pathname: string;
+  customer: WebsiteCustomer | null;
+  orders: CheckoutSession[];
+  focusedOrder: CheckoutSession | null;
+};
+
+let latestAccountWhatsAppContext: AccountWhatsAppContext | null = null;
+
+export function publishAccountWhatsAppContext(ctx: AccountWhatsAppContext | null) {
+  latestAccountWhatsAppContext = ctx;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ACCOUNT_WHATSAPP_CONTEXT_EVENT, { detail: ctx }));
+  }
+}
+
+export function getLatestAccountWhatsAppContext() {
+  return latestAccountWhatsAppContext;
+}
+
 export function formatOrderDateTime(value?: string | null): string {
   if (!value) return '—';
   const d = new Date(value);

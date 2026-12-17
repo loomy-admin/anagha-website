@@ -24,6 +24,7 @@ import {
   refundStatusLabel,
 } from '@/lib/orderStatus';
 import BillFrame from '@/components/BillFrame';
+import { publishAccountWhatsAppContext } from '@/lib/whatsappHelp';
 
 function stepTime(order: CheckoutSession, status: string) {
   if (status === 'paid') return order.created_at;
@@ -77,6 +78,12 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
         const row = await fetchMyOrder(orderId);
         if (cancelled) return;
         setOrder(row);
+        publishAccountWhatsAppContext({
+          pathname: `/account/orders/${orderId}`,
+          customer: me,
+          orders: [row],
+          focusedOrder: row,
+        });
       } catch (err) {
         if (!cancelled) {
           const status = err && typeof err === 'object' && 'status' in err ? Number((err as { status?: number }).status) : 0;

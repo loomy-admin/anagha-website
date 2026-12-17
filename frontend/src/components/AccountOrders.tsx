@@ -7,6 +7,7 @@ import { fetchMe, type WebsiteCustomer } from '@/lib/auth';
 import { fetchMyOrders, orderLineItems, publicOrderId, type CheckoutSession } from '@/lib/checkout';
 import { formatDisplayPrice } from '@/lib/erpCatalog';
 import { formatOrderDate, orderStatusLabel } from '@/lib/orderStatus';
+import { publishAccountWhatsAppContext } from '@/lib/whatsappHelp';
 
 const STATUS_CLASS: Record<string, string> = {
   paid: 'text-amber-700',
@@ -41,6 +42,12 @@ export default function AccountOrders() {
         const rows = await fetchMyOrders();
         if (cancelled) return;
         setOrders(rows);
+        publishAccountWhatsAppContext({
+          pathname: '/account/orders',
+          customer: me,
+          orders: rows,
+          focusedOrder: null,
+        });
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Could not load orders');
