@@ -15,7 +15,26 @@ export function gcsConfigured() {
   return Boolean(gcsBucketName());
 }
 
+function supabaseUrl() {
+  return trimSlash(String(process.env.SUPABASE_URL || '').trim());
+}
+
+function supabaseServiceRoleKey() {
+  return String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
+export function supabaseStorageBucket() {
+  return String(process.env.SUPABASE_STORAGE_BUCKET || '').trim();
+}
+
+export function supabaseStorageConfigured() {
+  return Boolean(supabaseUrl() && supabaseServiceRoleKey() && supabaseStorageBucket());
+}
+
 export function publicAssetBase() {
+  if (supabaseStorageConfigured()) {
+    return `${supabaseUrl()}/storage/v1/object/public/${supabaseStorageBucket()}`;
+  }
   const explicit = String(process.env.GCS_PUBLIC_BASE_URL || '').trim();
   if (explicit) return trimSlash(explicit);
   const bucket = gcsBucketName();
@@ -45,9 +64,52 @@ function gcsClient() {
   });
 }
 
-/** Store a public CMS file (banners, tiles). Production uses GCS; local/dev can use /uploads. */
+async function putSupabaseObject(rel: string, buffer: Buffer, contentType: string) {
+  const base = supabaseUrl();
+  const bucket = supabaseStorageBucket();
+  const key = supabaseServiceRoleKey();
+  if (/wvuspjdlkbfjxaykqzyc/i.test(base)) {
+    throw new Error('Refusing to upload staging files to the production Supabase project');
+  }
+  if (!/arroifocpupferhnntze/i.test(base)) {
+    throw new Error('Supabase storage uploads must use the anagha develop project');
+  }
+  const encodedPath = rel.split('/').map(encodeURIComponent).join('/');
+  const headers: Record<string, string> = {
+    apikey: key,
+    'Content-Type': contentType,
+    'x-upsert': 'true',
+    'cache-control': 'public, max-age=31536000, immutable',
+  };
+  // New secret keys are not JWTs. Legacy service_role keys still need a Bearer token.
+  if (!key.startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  const response = await fetch(`${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedPath}`, {
+    method: 'POST',
+    headers,
+    body: new Uint8Array(buffer),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`Supabase storage upload failed (${response.status})${detail ? `: ${detail}` : ''}`);
+  }
+  return `${publicAssetBase()}/${encodedPath}`;
+}
+
+/** Store a public CMS file (banners, tiles). Staging uses Supabase Storage; production uses GCS; local/dev can use /uploads. */
 export async function putPublicObject(relPath: string, buffer: Buffer, contentType = 'image/jpeg') {
   const rel = relPath.replace(/^\/+/, '').replace(/\\/g, '/');
+  const stagingDb = /arroifocpupferhnntze/i.test(String(process.env.DATABASE_URL || ''));
+  if (stagingDb && gcsConfigured()) {
+    throw new Error('Staging uploads must use Supabase Storage, not GCS');
+  }
+  if (supabaseStorageConfigured()) {
+    return putSupabaseObject(rel, buffer, contentType);
+  }
+  if (stagingDb) {
+    throw new Error('Staging uploads require SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET');
+  }
   if (gcsConfigured()) {
     const bucketName = gcsBucketName();
     const file = gcsClient().bucket(bucketName).file(rel);

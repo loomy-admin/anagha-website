@@ -48,6 +48,32 @@ export async function fetchAdminOrders() {
   return body.data || [];
 }
 
+export async function cancelAdminOrder(
+  id: string,
+  input: { reason_code: string; reason_text?: string },
+) {
+  const res = await fetch(`/api/checkout/admin/orders/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || 'Could not cancel order');
+  return body.data;
+}
+
+export async function retryAdminRefund(id: string) {
+  const res = await fetch(`/api/checkout/admin/orders/${encodeURIComponent(id)}/refund`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || 'Could not retry refund');
+  return body.data;
+}
+
 export async function updateAdminOrder(
   id: string,
   input: {

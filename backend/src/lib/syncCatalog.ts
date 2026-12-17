@@ -97,7 +97,7 @@ async function unrecordedSaleTags() {
     .from(checkoutSessions)
     .where(
       and(
-        inArray(checkoutSessions.status, ['paid', 'packed', 'shipped', 'delivered']),
+        inArray(checkoutSessions.status, ['paid', 'packed', 'shipped', 'out_for_delivery', 'delivered']),
         sql`${checkoutSessions.paymentPayload}->>'erp_complete_error' IS NOT NULL`,
       ),
     );

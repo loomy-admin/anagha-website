@@ -18,6 +18,10 @@ const Razorpay = require('razorpay') as new (opts: { key_id: string; key_secret:
   };
   payments: {
     fetch: (id: string) => Promise<Record<string, unknown>>;
+    fetchMultipleRefund: (id: string) => Promise<{ items?: Array<Record<string, unknown>> }>;
+  };
+  refunds: {
+    fetch: (id: string) => Promise<Record<string, unknown>>;
   };
 };
 
@@ -190,5 +194,86 @@ export async function fetchRazorpayPayment(paymentId: string) {
     return await client().payments.fetch(paymentId);
   } catch (err) {
     throw razorpayError(err, 'Razorpay payment fetch failed');
+  }
+}
+
+function razorpayAuthHeader() {
+  const id = keyId();
+  const secret = keySecret();
+  if (!id || !secret) {
+    throw Object.assign(new Error('Razorpay keys not configured (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET)'), {
+      status: 500,
+    });
+  }
+  return `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
+}
+
+async function razorpayApi(path: string, init: RequestInit = {}) {
+  const res = await fetch(`https://api.razorpay.com/v1${path}`, {
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      Authorization: razorpayAuthHeader(),
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const nested = data.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : null;
+    const description = String(nested?.description || nested?.reason || data.error || `Razorpay request failed (${res.status})`);
+    throw Object.assign(new Error(description), { status: res.status >= 400 && res.status < 600 ? res.status : 502, raw: data });
+  }
+  return data;
+}
+
+/** Full refund of a captured payment. Amount is always decided by the server. */
+export async function refundRazorpayPayment(input: {
+  paymentId: string;
+  amountPaise: number;
+  idempotencyKey: string;
+  receipt?: string;
+  notes?: Record<string, string>;
+}) {
+  const paymentId = String(input.paymentId || '').trim();
+  const idempotencyKey = String(input.idempotencyKey || '').trim();
+  if (!paymentId) {
+    throw Object.assign(new Error('Payment id is required for refund'), { status: 400 });
+  }
+  if (!idempotencyKey) {
+    throw Object.assign(new Error('Refund idempotency key is required'), { status: 500 });
+  }
+  if (!Number.isInteger(input.amountPaise) || input.amountPaise < 100) {
+    throw Object.assign(new Error('Refund amount is invalid'), { status: 400 });
+  }
+
+  return razorpayApi(`/payments/${encodeURIComponent(paymentId)}/refund`, {
+    method: 'POST',
+    headers: {
+      'X-Refund-Idempotency': idempotencyKey,
+    },
+    body: JSON.stringify({
+      amount: input.amountPaise,
+      speed: 'optimum',
+      receipt: String(input.receipt || idempotencyKey).slice(0, 40),
+      notes: input.notes || {},
+    }),
+  });
+}
+
+export async function fetchRazorpayRefund(refundId: string) {
+  try {
+    return await client().refunds.fetch(refundId);
+  } catch (err) {
+    throw razorpayError(err, 'Razorpay refund fetch failed');
+  }
+}
+
+export async function listRazorpayRefunds(paymentId: string) {
+  try {
+    const result = await client().payments.fetchMultipleRefund(paymentId);
+    return Array.isArray(result.items) ? result.items : [];
+  } catch (err) {
+    throw razorpayError(err, 'Razorpay refund list failed');
   }
 }

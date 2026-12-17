@@ -11,6 +11,7 @@ import {
   type CheckoutSession,
 } from '@/lib/checkout';
 import { formatDisplayPrice } from '@/lib/erpCatalog';
+import { clearAppliedPromo } from '@/lib/promotions';
 import BillFrame from '@/components/BillFrame';
 import { formatOrderAddressLines } from '@/lib/orderAddress';
 
@@ -21,13 +22,16 @@ function clearPurchased(session: CheckoutSession) {
       ? [session.tag_number]
       : [];
   if (tags.length) removeCartTags(tags);
+  clearAppliedPromo();
 }
 
 const STATUS_LABEL: Record<string, string> = {
-  paid: 'Paid — preparing for delivery',
+  paid: 'Confirmed',
   packed: 'Packed',
-  shipped: 'Shipped',
+  shipped: 'Dispatched',
+  out_for_delivery: 'Out for Delivery',
   delivered: 'Delivered',
+  cancelled: 'Cancelled',
 };
 
 export default function CheckoutThanks() {
@@ -148,6 +152,12 @@ export default function CheckoutThanks() {
       ) : null}
 
       <div className="border border-gray-100 rounded-lg p-5 text-left bg-[#fafafa] mb-8">
+        {session?.promo?.discount ? (
+          <div className="flex justify-between text-sm mb-2">
+            <span className="text-gray-500">Discount</span>
+            <span className="font-medium">-{formatDisplayPrice(session.promo.discount)}</span>
+          </div>
+        ) : null}
         <div className="flex justify-between text-sm mb-2">
           <span className="text-gray-500">Amount paid</span>
           <span className="font-bold">{formatDisplayPrice(session?.amount)}</span>

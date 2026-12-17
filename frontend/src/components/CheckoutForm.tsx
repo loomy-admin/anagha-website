@@ -12,6 +12,8 @@ import {
 } from '@/lib/checkout';
 import { fetchMe, type WebsiteCustomer, type ShippingAddress } from '@/lib/auth';
 import { fetchShippingMethods, type ShippingMethod } from '@/lib/shipping';
+import PromoPanel from '@/components/PromoPanel';
+import { loadAppliedPromo, type PromoQuote } from '@/lib/promotions';
 
 async function loadItem(tag: string): Promise<CatalogItem | null> {
   try {
@@ -48,6 +50,7 @@ export default function CheckoutForm() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quote, setQuote] = useState<PromoQuote | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -128,7 +131,7 @@ export default function CheckoutForm() {
     };
   }, [tagFromQuery, router]);
 
-  const total = useMemo(
+  const cartTotal = useMemo(
     () =>
       items.reduce((sum, item) => {
         const price = Number(item.display_price);
@@ -136,13 +139,15 @@ export default function CheckoutForm() {
       }, 0),
     [items],
   );
+  const total = quote ? quote.items_subtotal : cartTotal;
 
   const shippingCharge = useMemo(() => {
     const method = shippingMethods.find((m) => m.id === shippingMethodId);
     return method ? Number(method.charge) || 0 : 0;
   }, [shippingMethods, shippingMethodId]);
 
-  const payable = total + shippingCharge;
+  const itemsPayable = quote ? quote.items_amount : total;
+  const payable = itemsPayable + shippingCharge;
 
   async function onPay() {
     if (!items.length || !customer || submitting) return;
@@ -160,10 +165,16 @@ export default function CheckoutForm() {
     const selectedAddr = addresses.find(a => (a.id || JSON.stringify(a)) === selectedAddressId);
 
     try {
+      const applied = loadAppliedPromo();
       const { session, payment } = await createCheckoutSession({
         tag_numbers: items.map((item) => item.tag_number),
         shippingAddress: selectedAddr,
         shipping_method_id: shippingMethodId || undefined,
+        coupon_code: applied.coupon_code,
+        offer_id: applied.offer_id,
+        offer_code: applied.offer_code,
+        skip_offer: applied.skip_offer,
+        skip_coupon: applied.skip_coupon,
       });
 
       if (payment?.mode !== 'razorpay' || !session?.id) {
@@ -217,17 +228,27 @@ export default function CheckoutForm() {
               <h2 className="text-sm font-bold text-[#032C5E] uppercase tracking-wide">
                 Shipping Address
               </h2>
-              <Link
-                href={`/account/address?next=${encodeURIComponent('/checkout')}`}
-                className="text-[11px] font-bold text-teal-600 hover:text-teal-700 uppercase tracking-widest border border-teal-200 hover:border-teal-300 rounded px-2 py-1 transition-colors"
-              >
-                + Add New
-              </Link>
+              <div className="flex items-center gap-2">
+                <Link
+                  href={`/account/address?next=${encodeURIComponent('/checkout')}&locate=1`}
+                  className="text-[11px] font-bold text-[#032C5E] hover:text-[#021d40] uppercase tracking-widest border border-[#032C5E]/20 hover:border-[#032C5E]/40 rounded px-2 py-1 transition-colors"
+                >
+                  Use current location
+                </Link>
+                <Link
+                  href={`/account/address?next=${encodeURIComponent('/checkout')}`}
+                  className="text-[11px] font-bold text-teal-600 hover:text-teal-700 uppercase tracking-widest border border-teal-200 hover:border-teal-300 rounded px-2 py-1 transition-colors"
+                >
+                  + Add New
+                </Link>
+              </div>
             </div>
             
             {addresses.length === 0 ? (
               <div className="text-sm text-gray-500 py-2">
                 You do not have any saved addresses. <br/>
+                <Link href={`/account/address?next=${encodeURIComponent('/checkout')}&locate=1`} className="text-[#032C5E] underline font-medium mt-1 inline-block">Use current location</Link>
+                <span className="mx-2 text-gray-300">·</span>
                 <Link href={`/account/address?next=${encodeURIComponent('/checkout')}`} className="text-teal-600 underline font-medium mt-1 inline-block">Add an address now</Link>
               </div>
             ) : (
@@ -329,7 +350,8 @@ export default function CheckoutForm() {
           </button>
         </div>
 
-        <aside className="lg:col-span-2">
+        <aside className="lg:col-span-2 space-y-4">
+          <PromoPanel tags={items.map((item) => item.tag_number)} onQuote={setQuote} />
           <div className="border border-gray-100 rounded-lg p-5 bg-[#fafafa]">
             <p className="text-[11px] uppercase tracking-widest text-gray-400 mb-4">Order summary</p>
             <div className="space-y-4">
@@ -357,6 +379,12 @@ export default function CheckoutForm() {
                 <span>Subtotal</span>
                 <span className="font-medium text-[#222]">{formatDisplayPrice(total)}</span>
               </div>
+              {quote?.discount ? (
+                <div className="flex justify-between text-[#032C5E]">
+                  <span>Discount</span>
+                  <span className="font-medium">-{formatDisplayPrice(quote.discount)}</span>
+                </div>
+              ) : null}
               <div className="flex justify-between">
                 <span>Shipping</span>
                 <span className={`font-medium ${shippingCharge > 0 ? 'text-[#222]' : 'text-[#00a699]'}`}>

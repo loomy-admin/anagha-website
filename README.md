@@ -6,12 +6,12 @@ Monorepo with a Next.js frontend and Express + Postgres backend.
 anagha-website/
 ├── frontend/     # Next.js app (UI + admin upload pages)
 ├── backend/      # Express API + Postgres (Cloud SQL in production)
-├── docs/         # GCP_DEPLOY.md — manual Cloud Run / Cloud SQL / GCS setup
+├── docs/         # GCP_DEPLOY.md and STAGING.md
 └── package.json  # workspace scripts
 ```
 
 
-Production hosting is **GCP only** (Cloud Run + Cloud SQL + Cloud Storage). Follow [docs/GCP_DEPLOY.md](docs/GCP_DEPLOY.md).
+Production hosting is **GCP only** (Cloud Run + Cloud SQL + Cloud Storage). Follow [docs/GCP_DEPLOY.md](docs/GCP_DEPLOY.md). Staging uses separate Cloud Run services, a separate free Supabase database, and a separate bucket; follow [docs/STAGING.md](docs/STAGING.md). Do not use the production Supabase project for staging.
 
 **Deploy note:** Next.js `BACKEND_URL` is baked at **image build** (not Cloud Run runtime). CI uses GitHub Actions with repository variables (`BACKEND_URL`, `NEXT_PUBLIC_BASE_URL`) — see [docs/GCP_DEPLOY.md §16](docs/GCP_DEPLOY.md) and [`.github/workflows/deploy-gcp.yml`](.github/workflows/deploy-gcp.yml). Runtime secrets (`DATABASE_URL`, Razorpay, etc.) stay on Cloud Run only.
 

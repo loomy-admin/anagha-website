@@ -9,6 +9,8 @@ export type CheckoutCartItem = {
 export type CheckoutLineItem = {
   name: string;
   tag_number: string;
+  display_price?: number | null;
+  image_url?: string | null;
 };
 
 export type CheckoutSession = {
@@ -37,13 +39,28 @@ export type CheckoutSession = {
   shipping_method_id?: string | null;
   shipping_method_name?: string | null;
   shipping_eta?: string | null;
+  promo?: {
+    offer?: { name?: string; code?: string | null; discount?: number } | null;
+    coupon?: { name?: string; code?: string | null; discount?: number } | null;
+    discount?: number;
+  } | null;
   shipping_address?: Record<string, unknown> | null;
   courier_name?: string | null;
   tracking_number?: string | null;
   tracking_url?: string | null;
   packed_at?: string | null;
   shipped_at?: string | null;
+  out_for_delivery_at?: string | null;
   delivered_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason_code?: string | null;
+  cancel_reason?: string | null;
+  cancelled_by?: string | null;
+  refund_status?: string | null;
+  refund_amount?: number | null;
+  refunded_at?: string | null;
+  can_cancel_customer?: boolean;
+  can_cancel_admin?: boolean;
 };
 
 export type CheckoutPayment = {
@@ -205,6 +222,11 @@ export async function createCheckoutSession(input: {
   tag_numbers?: string[];
   shippingAddress?: any;
   shipping_method_id?: string;
+  coupon_code?: string;
+  offer_id?: string;
+  offer_code?: string;
+  skip_offer?: boolean;
+  skip_coupon?: boolean;
 }) {
   const tags = (input.tag_numbers?.length
     ? input.tag_numbers
@@ -222,6 +244,11 @@ export async function createCheckoutSession(input: {
   if (input.shipping_method_id) {
     payload.shipping_method_id = input.shipping_method_id;
   }
+  if (input.coupon_code) payload.coupon_code = input.coupon_code;
+  if (input.offer_id) payload.offer_id = input.offer_id;
+  if (input.offer_code) payload.offer_code = input.offer_code;
+  if (input.skip_offer) payload.skip_offer = true;
+  if (input.skip_coupon) payload.skip_coupon = true;
 
   const res = await fetch('/api/checkout/session', {
     method: 'POST',
@@ -251,6 +278,21 @@ export async function fetchMyOrders() {
   return (body.data || []) as CheckoutSession[];
 }
 
+export async function fetchMyOrder(id: string) {
+  const res = await fetch(`/api/checkout/my-orders/${encodeURIComponent(id)}`, {
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    throw Object.assign(new Error('Sign in required'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw new Error(body.error || 'Could not load order');
+  }
+  return body.data as CheckoutSession;
+}
+
 export async function fetchCheckoutSession(id: string) {
   const res = await fetch(`/api/checkout/session/${encodeURIComponent(id)}`, {
     cache: 'no-store',
@@ -271,6 +313,26 @@ export async function fetchCheckoutPayment(sessionId: string) {
     throw new Error(body.error || 'Payment details not found');
   }
   return body.data as { session: CheckoutSession; payment: CheckoutPayment | null };
+}
+
+export async function cancelMyOrder(
+  orderId: string,
+  input: { reason_code: string; reason_text?: string },
+) {
+  const res = await fetch(`/api/checkout/my-orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    throw Object.assign(new Error('Sign in required'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw new Error(body.error || 'Could not cancel order');
+  }
+  return body.data as CheckoutSession;
 }
 
 export async function cancelCheckoutSession(sessionId: string) {
@@ -321,6 +383,8 @@ export function orderLineItems(session: CheckoutSession): CheckoutLineItem[] {
       .map((item) => ({
         name: String(item.name || 'Jewellery').trim() || 'Jewellery',
         tag_number: String(item.tag_number || '').trim().toUpperCase(),
+        display_price: item.display_price ?? null,
+        image_url: item.image_url ?? null,
       }))
       .filter((item) => item.tag_number || item.name);
   }

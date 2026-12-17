@@ -55,6 +55,13 @@ export function releaseOnErp(checkoutSessionId: string) {
   return erpWebstore('/release', { checkout_session_id: checkoutSessionId });
 }
 
+export function cancelOnErp(input: { checkoutSessionId: string; cancelReason?: string }) {
+  return erpWebstore('/cancel', {
+    checkout_session_id: input.checkoutSessionId,
+    cancel_reason: input.cancelReason,
+  });
+}
+
 export function completeOnErp(input: {
   checkoutSessionId: string;
   paymentRef: string;

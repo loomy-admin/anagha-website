@@ -1,11 +1,13 @@
 import nodemailer from 'nodemailer';
-import { confirmationHtml, htmlForFulfillment, orderNumber } from './orderEmails.js';
+import { cancelledHtml, confirmationHtml, htmlForFulfillment, orderNumber } from './orderEmails.js';
 import {
   buildInvoiceHtml,
+  enrichInvoiceItems,
   invoiceBillNo,
   invoiceItemsFromSession,
   renderInvoicePdf,
 } from './salesInvoice.js';
+import { loadInvoiceRenderContext } from './erpInvoice.js';
 
 const smtpPort = Number(process.env.SMTP_PORT) || 465;
 const transporter = nodemailer.createTransport({
@@ -36,7 +38,7 @@ async function sendHtmlMail(to: string, subject: string, html: string, kind: str
   }
 }
 
-/** Sales invoice after Razorpay payment. PDF is generated on the website, not ERP. */
+/** Sales invoice after Razorpay payment. ERP tax-invoice layout with Anagha store details. */
 export async function sendOrderInvoice(session: any, items: any[]) {
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
     console.warn('[mailer] SMTP credentials missing, skipping invoice email');
@@ -47,11 +49,13 @@ export async function sendOrderInvoice(session: any, items: any[]) {
     return;
   }
 
-  const lineItems =
+  const rawItems =
     Array.isArray(items) && items.length ? items : invoiceItemsFromSession(session);
+  const lineItems = await enrichInvoiceItems(rawItems);
   const billNo = invoiceBillNo(session);
-  const html = buildInvoiceHtml(session, lineItems);
-  const pdf = await renderInvoicePdf(session, lineItems);
+  const ctx = await loadInvoiceRenderContext(session);
+  const html = buildInvoiceHtml(session, lineItems, ctx);
+  const pdf = await renderInvoicePdf(session, lineItems, ctx);
 
   try {
     await transporter.sendMail({
@@ -83,6 +87,19 @@ export async function sendOrderConfirmationEmail(session: any, items: any[] = []
     `Order confirmed — ${orderNumber(session)}`,
     confirmationHtml(session, items),
     'confirmation',
+  );
+}
+
+export async function sendOrderCancelledEmail(session: any, items: any[] = []) {
+  if (!session.customerEmail) {
+    console.warn('[mailer] No customer email for cancel', session.id);
+    return;
+  }
+  await sendHtmlMail(
+    session.customerEmail,
+    `Order cancelled — ${orderNumber(session)}`,
+    cancelledHtml(session, items),
+    'cancelled',
   );
 }
 

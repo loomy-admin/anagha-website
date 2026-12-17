@@ -36,6 +36,7 @@ yarn-error.log*
 env-backend.yaml
 anagha.dump
 cloud-sql-proxy.exe
+.staging/
 
 # backend uploads
 backend/uploads/*

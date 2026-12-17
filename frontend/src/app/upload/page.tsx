@@ -50,6 +50,13 @@ export default function AdminHome() {
       color: 'from-teal-500 to-emerald-600',
     },
     {
+      title: 'Offers & Coupons',
+      desc: 'Create automatic offers and coupon codes for all items, categories, or selected pieces.',
+      img: '/images/admin/landing_thumb.png',
+      link: '/upload/promotions',
+      color: 'from-orange-500 to-rose-500',
+    },
+    {
       title: 'Legal Policies',
       desc: 'Edit the content for the Privacy Policy and Terms & Conditions pages.',
       img: '/images/admin/landing_thumb.png',

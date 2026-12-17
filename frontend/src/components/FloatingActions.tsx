@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useContactInfo } from '@/lib/contact';
+import { fetchMe, type WebsiteCustomer } from '@/lib/auth';
+import { fetchMyOrder, fetchMyOrders, type CheckoutSession } from '@/lib/checkout';
+import { buildAccountWhatsAppMessage } from '@/lib/whatsappHelp';
 
 const STORAGE_KEY = 'anagha_floating_actions_pos';
 const MARGIN = 8;
@@ -46,9 +49,63 @@ export default function FloatingActions() {
   const [showTop, setShowTop] = useState(false);
   // Set after mount so server and client render the same link first.
   const [pageUrl, setPageUrl] = useState('');
+  const [accountHelp, setAccountHelp] = useState<{
+    pathname: string;
+    customer: WebsiteCustomer | null;
+    orders: CheckoutSession[];
+    focusedOrder: CheckoutSession | null;
+  } | null>(null);
 
   useEffect(() => {
     setPageUrl(window.location.href);
+  }, [pathname]);
+
+  useEffect(() => {
+    const activePath = pathname || '';
+    if (!activePath.startsWith('/account')) {
+      return;
+    }
+
+    let cancelled = false;
+    const orderMatch = activePath.match(/^\/account\/orders\/([^/?#]+)/);
+    const focusedOrderId = orderMatch ? decodeURIComponent(orderMatch[1]) : null;
+
+    async function loadAccountContext() {
+      try {
+        const me = await fetchMe();
+        if (cancelled || !me) {
+          if (!cancelled) {
+            setAccountHelp({ pathname: activePath, customer: null, orders: [], focusedOrder: null });
+          }
+          return;
+        }
+        if (focusedOrderId) {
+          const order = await fetchMyOrder(focusedOrderId).catch(() => null);
+          if (!cancelled) {
+            setAccountHelp({
+              pathname: activePath,
+              customer: me,
+              orders: order ? [order] : [],
+              focusedOrder: order,
+            });
+          }
+          return;
+        }
+        const orders = await fetchMyOrders().catch(() => []);
+        if (!cancelled) {
+          setAccountHelp({ pathname: activePath, customer: me, orders, focusedOrder: null });
+        }
+      } catch {
+        if (!cancelled) {
+          setAccountHelp({ pathname: activePath, customer: null, orders: [], focusedOrder: null });
+        }
+      }
+    }
+
+    void loadAccountContext();
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
 
   useEffect(() => {
@@ -122,7 +179,17 @@ export default function FloatingActions() {
   if (pathname?.startsWith('/upload')) return null;
 
   const phone = String(whatsapp || '').replace(/[^0-9]/g, '');
-  const message = encodeURIComponent(`Hi Anagha Jewellers, I need help.${pageUrl ? ` (${pageUrl})` : ''}`);
+  const activeAccountHelp =
+    pathname?.startsWith('/account') && accountHelp?.pathname === pathname ? accountHelp : null;
+  const rawMessage = activeAccountHelp?.customer
+    ? buildAccountWhatsAppMessage({
+        pageUrl,
+        customer: activeAccountHelp.customer,
+        orders: activeAccountHelp.orders,
+        focusedOrder: activeAccountHelp.focusedOrder,
+      })
+    : `Hi Anagha Jewellers, I need help.${pageUrl ? ` (${pageUrl})` : ''}`;
+  const message = encodeURIComponent(rawMessage);
 
   return (
     <div

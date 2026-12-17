@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { cachedCatalogItems } from '../db/schema.js';
 
@@ -129,6 +129,17 @@ export async function getCatalogRow(tag: string) {
     .where(eq(cachedCatalogItems.tagNumber, key))
     .limit(1);
   return rows[0] || null;
+}
+
+export async function getCatalogRowsByTags(tags: string[]) {
+  const unique = [...new Set(tags.map((t) => t.trim().toUpperCase()).filter(Boolean))];
+  if (!unique.length) return [];
+  const rows = await db
+    .select()
+    .from(cachedCatalogItems)
+    .where(inArray(cachedCatalogItems.tagNumber, unique));
+  const byTag = new Map(rows.map((row) => [row.tagNumber.toUpperCase(), row]));
+  return unique.map((tag) => byTag.get(tag)).filter(Boolean) as Array<typeof cachedCatalogItems.$inferSelect>;
 }
 
 /** Merge fields into the website copy without changing its origin or stock status. */

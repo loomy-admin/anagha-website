@@ -3,14 +3,16 @@ import { and, eq, inArray, or } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { checkoutSessions } from '../db/schema.js';
 import {
+  enrichInvoiceItems,
   invoiceBillNo,
   invoiceItemsFromSession,
   renderInvoicePdf,
 } from '../lib/salesInvoice.js';
+import { loadInvoiceRenderContext } from '../lib/erpInvoice.js';
 
 const router = Router();
 
-const PAID_STATUSES = ['paid', 'packed', 'shipped', 'delivered'] as const;
+const PAID_STATUSES = ['paid', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'] as const;
 
 function billIdParam(req: Request) {
   const raw = req.params.id;
@@ -19,7 +21,7 @@ function billIdParam(req: Request) {
 
 /**
  * GET /api/site/invoice/:id
- * Website sales invoice PDF (same content as the invoice email).
+ * Website sales invoice PDF in the ERP tax-invoice layout, with Anagha store and order details.
  * `:id` is checkout session id or erp_bill_id (website UUID).
  */
 router.get('/:id', async (req: Request, res: Response) => {
@@ -41,14 +43,18 @@ router.get('/:id', async (req: Request, res: Response) => {
 
     const session = rows[0];
     if (!session) return res.status(404).json({ error: 'Bill not found' });
+    if (session.status === 'cancelled' && !session.razorpayPaymentId) {
+      return res.status(404).json({ error: 'Bill not found' });
+    }
 
-    const items = invoiceItemsFromSession(session);
-    const buf = await renderInvoicePdf(session, items);
     const billNo = invoiceBillNo(session);
+    const ctx = await loadInvoiceRenderContext(session);
+    const items = await enrichInvoiceItems(invoiceItemsFromSession(session));
+    const buf = await renderInvoicePdf(session, items, ctx);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Invoice-${billNo}.pdf"`);
-    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Cache-Control', 'private, no-store');
     res.send(buf);
   } catch (err) {
     console.error('[site/invoice]', err);

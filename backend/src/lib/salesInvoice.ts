@@ -1,6 +1,38 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
+import { getCatalogRowsByTags, type CatalogItemData } from './catalogStore.js';
+import type { InvoiceRenderContext } from './erpInvoice.js';
 
 export const INVOICE_HSN = '7113';
+
+const FONT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fonts');
+const REGULAR_FONT = path.join(FONT_DIR, 'Roboto-Regular.ttf');
+const BOLD_FONT = path.join(FONT_DIR, 'Roboto-Bold.ttf');
+
+export type InvoiceSession = {
+  id?: string;
+  amount?: string | number | null;
+  itemsAmount?: string | number | null;
+  items_amount?: string | number | null;
+  shippingAmount?: string | number | null;
+  shipping_amount?: string | number | null;
+  customerName?: string | null;
+  customerMobile?: string | null;
+  customerEmail?: string | null;
+  erpBillNumber?: string | null;
+  erpBillId?: string | null;
+  createdAt?: Date | string | null;
+  shippingMethodName?: string | null;
+  shipping_method_name?: string | null;
+  shippingEta?: string | null;
+  shipping_eta?: string | null;
+  shippingAddress?: unknown;
+  shipping_address?: unknown;
+  paymentPayload?: unknown;
+  tagNumber?: string | null;
+};
 
 function firstPositive(...values: unknown[]) {
   for (const value of values) {
@@ -64,11 +96,52 @@ export function invoiceBillNo(session: {
 export function invoiceDateLabel(session: { createdAt?: Date | string | null }) {
   const raw = session.createdAt ? new Date(session.createdAt) : new Date();
   const d = Number.isNaN(raw.getTime()) ? new Date() : raw;
-  return d.toLocaleDateString('en-IN', {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  });
+  }).formatToParts(d);
+  const day = parts.find((p) => p.type === 'day')?.value || '';
+  let month = parts.find((p) => p.type === 'month')?.value || '';
+  if (/^sept/i.test(month)) month = 'Sep';
+  const year = parts.find((p) => p.type === 'year')?.value || '';
+  return `${day}-${month}-${year}`;
+}
+
+function numberToWords(num: number) {
+  if (!num) return 'Zero Only';
+  const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
+  const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const inWords = (n: number): string => {
+    if (n < 20) return a[n];
+    if (n < 100) return b[Math.floor(n / 10)] + (n % 10 !== 0 ? ' ' + a[n % 10] : ' ');
+    if (n < 1000) return a[Math.floor(n / 100)] + 'Hundred ' + (n % 100 !== 0 ? 'and ' + inWords(n % 100) : '');
+    return '';
+  };
+  let result = '';
+  let value = Math.round(num);
+  if (value >= 10000000) {
+    result += inWords(Math.floor(value / 10000000)) + 'Crore ';
+    value %= 10000000;
+  }
+  if (value >= 100000) {
+    result += inWords(Math.floor(value / 100000)) + 'Lakh ';
+    value %= 100000;
+  }
+  if (value >= 1000) {
+    result += inWords(Math.floor(value / 1000)) + 'Thousand ';
+    value %= 1000;
+  }
+  if (value > 0) result += inWords(value);
+  return `${result.trim()} Only`;
+}
+
+function rupee(n: number) {
+  return `₹${Number(n || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function publicApiBase() {
@@ -83,6 +156,17 @@ export function websiteInvoicePdfUrl(session: { id?: string; erpBillId?: string 
   const id = String(session.id || session.erpBillId || '').trim();
   if (!id) return '#';
   return `${publicApiBase()}/api/site/invoice/${encodeURIComponent(id)}`;
+}
+
+export function promoDiscountFromSession(session: {
+  paymentPayload?: unknown;
+}): number {
+  const payload =
+    session.paymentPayload && typeof session.paymentPayload === 'object'
+      ? (session.paymentPayload as { promo?: { discount?: unknown } })
+      : {};
+  const discount = Number(payload.promo?.discount);
+  return Number.isFinite(discount) && discount > 0 ? discount : 0;
 }
 
 export function invoiceItemsFromSession(session: {
@@ -121,171 +205,286 @@ export function invoiceItemsFromSession(session: {
   }));
 }
 
-export function buildInvoiceHtml(
-  session: {
-    id?: string;
-    amount?: string | number | null;
-    customerName?: string | null;
-    customerMobile?: string | null;
-    customerEmail?: string | null;
-    erpBillNumber?: string | null;
-    erpBillId?: string | null;
-    createdAt?: Date | string | null;
-    shippingMethodName?: string | null;
-    shipping_method_name?: string | null;
-    shippingEta?: string | null;
-    shipping_eta?: string | null;
-  },
-  items: Record<string, unknown>[],
-) {
-  const billNo = invoiceBillNo(session);
-  const date = invoiceDateLabel(session);
-  const logoUrl = `${publicApiBase()}/images/logo.png`;
-  const pdfLink = websiteInvoicePdfUrl(session);
-  const lineItems = Array.isArray(items) ? items : [];
+export async function enrichInvoiceItems(items: Record<string, unknown>[]) {
+  const tags = items
+    .map((item) => String(item.tag_number || item.tagNumber || '').trim().toUpperCase())
+    .filter(Boolean);
+  if (!tags.length) return items;
+  try {
+    const rows = await getCatalogRowsByTags(tags);
+    const byTag = new Map(rows.map((row) => [row.tagNumber.toUpperCase(), row]));
+    return items.map((item) => {
+      const tag = String(item.tag_number || item.tagNumber || '').trim().toUpperCase();
+      const row = tag ? byTag.get(tag) : null;
+      const data = (row?.data && typeof row.data === 'object' ? row.data : {}) as CatalogItemData;
+      const name =
+        String(item.product_name || item.name || '').trim() ||
+        String(data.name || data.article || '').trim() ||
+        'Jewellery Item';
+      return {
+        ...item,
+        name,
+        product_name: name,
+        tag_number: tag || item.tag_number,
+        purity: item.purity || data.purity || row?.purity || '',
+        hsn: item.hsn || INVOICE_HSN,
+        net_weight: item.net_weight ?? data.net_weight,
+        gross_weight: item.gross_weight ?? data.gross_weight,
+        metal_type: item.metal_type || data.metal_type || row?.metalType,
+      };
+    });
+  } catch (err) {
+    console.error('[invoice] catalog enrich failed', err);
+    return items;
+  }
+}
 
-  const itemsHtml = lineItems
+function profileText(profile: Record<string, unknown>, key: string) {
+  return String(profile?.[key] ?? '').trim();
+}
+
+function documentTitle(_profile: Record<string, unknown>) {
+  return 'SALES INVOICE';
+}
+
+function itemName(item: Record<string, unknown>) {
+  return String(item.product_name || item.name || item.description || 'N/A').trim() || 'N/A';
+}
+
+function itemTagLine(item: Record<string, unknown>, profile: Record<string, unknown>) {
+  const showTag = profile.show_tag_number_on_bill !== false;
+  const tag = String(item.tag_number || item.tagNumber || '').trim();
+  const purity = String(item.purity || '').trim();
+  return [showTag && tag && tag !== 'CUSTOM' ? tag : '', purity].filter(Boolean).join(' ');
+}
+
+function formatAddress(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return '';
+  const addr = Array.isArray(raw)
+    ? ((raw.find((row) => row && typeof row === 'object' && (row as { isDefault?: boolean }).isDefault) ||
+        raw[0] ||
+        {}) as Record<string, unknown>)
+    : (raw as Record<string, unknown>);
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = addr[key];
+      if (value != null && String(value).trim()) return String(value).trim();
+    }
+    return '';
+  };
+  return [
+    pick('addressLine', 'address_line'),
+    pick('street'),
+    [pick('locality'), pick('landmark')].filter(Boolean).join(', '),
+    [pick('city'), pick('state'), pick('pincode', 'pin')].filter(Boolean).join(', '),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function billCustomer(bill: Record<string, unknown> | null) {
+  const customer =
+    bill?.customers && typeof bill.customers === 'object'
+      ? (bill.customers as Record<string, unknown>)
+      : {};
+  return customer;
+}
+
+function resolveInvoiceModel(
+  session: InvoiceSession,
+  items: Record<string, unknown>[],
+  ctx?: InvoiceRenderContext | null,
+) {
+  const profile = ctx?.profile || {};
+  const bill = ctx?.bill || null;
+  const customer = billCustomer(bill);
+  const lineItems = items;
+  const billNo = String(bill?.bill_number || invoiceBillNo(session));
+  const dateSource = bill?.bill_date || bill?.created_at || session.createdAt;
+  const date = invoiceDateLabel({ createdAt: dateSource as Date | string | null });
+  const itemsTotal = lineItems.reduce((sum, item) => sum + lineAmount(item), 0);
+  const shipping = firstPositive(session.shippingAmount, session.shipping_amount);
+  const discount = bill ? Number(bill.discount_amount) || 0 : promoDiscountFromSession(session);
+  const billTotal = Number(bill?.total_amount);
+  const sessionTotal = Number(session.amount);
+  const grandTotal = Number.isFinite(billTotal)
+    ? billTotal
+    : Number.isFinite(sessionTotal)
+      ? sessionTotal
+      : Math.max(0, itemsTotal - discount + shipping);
+  const bankAmount = bill
+    ? Number(bill.bank_amount) || 0
+    : grandTotal;
+  const cashAmount = bill ? Number(bill.cash_amount) || 0 : 0;
+  const received = cashAmount + bankAmount;
+  const paymentMode = bankAmount > 0 && cashAmount > 0 ? 'Cash/Bank' : bankAmount > 0 ? 'Bank' : cashAmount > 0 ? 'Cash' : 'Bank';
+  const pcsTotal = lineItems.reduce((sum, item) => sum + lineQty(item), 0);
+  return {
+    profile,
+    billNo,
+    date,
+    title: documentTitle(profile),
+    storeName: (profileText(profile, 'store_name') || 'ANAGHA JEWELLERS').toUpperCase(),
+    tagline: profileText(profile, 'tagline'),
+    address: profileText(profile, 'address'),
+    phone: [profileText(profile, 'phone'), profileText(profile, 'cell')].filter(Boolean).join(', '),
+    gstin: profileText(profile, 'gstin') || profileText(profile, 'gst_no'),
+    stateCode: profileText(profile, 'state_code'),
+    footer: profileText(profile, 'footer_text'),
+    bankDetails: profileText(profile, 'bank_details'),
+    termsNote: profileText(profile, 'terms_footer_note'),
+    termsPolicies: profileText(profile, 'terms_policies'),
+    logoUrl: profile.show_logo_on_bill ? profileText(profile, 'logo_url') : '',
+    logoPath: profile.show_logo_on_bill ? profileText(profile, 'logo_path') : '',
+    customerName: String(session.customerName || customer.name || 'Walk-in Customer'),
+    customerMobile: String(session.customerMobile || customer.mobile || ''),
+    customerEmail: String(session.customerEmail || customer.email || ''),
+    customerAddress: String(formatAddress(session.shippingAddress || session.shipping_address) || customer.address || ''),
+    lineItems,
+    itemsTotal,
+    shipping: bill ? 0 : shipping,
+    discount,
+    grandTotal,
+    bankAmount,
+    cashAmount,
+    received: received || grandTotal,
+    paymentMode,
+    pcsTotal,
+  };
+}
+
+export function buildInvoiceHtml(
+  session: InvoiceSession,
+  items: Record<string, unknown>[],
+  ctx?: InvoiceRenderContext | null,
+) {
+  const model = resolveInvoiceModel(session, items, ctx);
+  const pdfLink = websiteInvoicePdfUrl(session);
+  const cell = 'border:1px solid #000;padding:4px 6px;font-size:12px;color:#000;';
+  const th = `${cell}font-weight:700;text-align:center;`;
+
+  const itemsHtml = model.lineItems
     .map((item) => {
-      const amount = lineAmount(item).toLocaleString('en-IN');
-      const name = escapeHtml(item.name || 'Jewellery Item');
-      const tag = escapeHtml(item.tag_number || '');
+      const amount = rupee(lineAmount(item));
+      const name = escapeHtml(itemName(item).toUpperCase());
+      const tagLine = escapeHtml(itemTagLine(item, model.profile));
       return `
-    <tr>
-      <td style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; font-size: 11px;">
-        <strong>${name}</strong><br/>
-        <span style="color: #666; font-size: 9px;">${tag ? `Tag ${tag}` : ''}</span>
-      </td>
-      <td style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: center; font-size: 11px;">${lineQty(item)}</td>
-      <td style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: center; font-size: 11px;">${INVOICE_HSN}</td>
-      <td style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: right; font-size: 11px;">₹${amount}</td>
-      <td style="padding: 8px; border-bottom: 1px solid #000; text-align: right; font-size: 11px;">₹${amount}</td>
-    </tr>`;
+      <tr>
+        <td style="${cell}vertical-align:top;">
+          <div style="font-weight:700;text-transform:uppercase;">${name}</div>
+          ${tagLine ? `<div style="font-size:10px;font-weight:500;">${tagLine}</div>` : ''}
+        </td>
+        <td style="${cell}text-align:center;">${lineQty(item)}</td>
+        <td style="${cell}text-align:center;">${escapeHtml(item.hsn || INVOICE_HSN)}</td>
+        <td style="${cell}text-align:right;">${amount}</td>
+        <td style="${cell}text-align:right;">${amount}</td>
+      </tr>`;
     })
     .join('');
 
-  const totalAmount = Number(session.amount);
-  const totalAmountStr = Number.isFinite(totalAmount) ? totalAmount.toLocaleString('en-IN') : '0';
-  const pcsTotal = lineItems.reduce((sum, item) => sum + lineQty(item), 0);
-  const customerName = escapeHtml(session.customerName?.toUpperCase() || 'N/A');
-  const customerMobile = escapeHtml(session.customerMobile || 'N/A');
-  const customerEmail = escapeHtml(session.customerEmail || '');
-  const shipName = String(session.shippingMethodName || session.shipping_method_name || 'Online delivery').trim();
-  const shipEta = String(session.shippingEta || session.shipping_eta || '').trim();
+  const summaryRows = [
+    ['Gross Amount', rupee(model.itemsTotal), true],
+    model.discount ? ['Discount', `-${rupee(model.discount)}`, false] : null,
+    model.shipping ? ['Shipping', rupee(model.shipping), false] : null,
+    ['NET PAYABLE', rupee(model.grandTotal), true],
+    model.cashAmount ? ['Cash', rupee(model.cashAmount), false] : null,
+    ['Bank / UPI', rupee(model.bankAmount || model.grandTotal), false],
+    ['Total Received', rupee(model.received), true],
+  ].filter(Boolean) as Array<[string, string, boolean]>;
 
   return `
-    <div style="font-family: Arial, sans-serif; background-color: #f4f4f4; padding: 20px;">
-      <div style="max-width: 800px; margin: 0 auto; background-color: #ffffff; padding: 20px; border: 1px solid #ddd;">
-        <div style="text-align: center; margin-bottom: 20px;">
-          <img src="${logoUrl}" alt="Anagha Jewellers Logo" style="max-height: 60px;" />
-        </div>
-        <div style="border: 1px solid #000;">
-          <table width="100%" cellspacing="0" cellpadding="0" style="border-bottom: 1px solid #000;">
-            <tr>
-              <td style="padding: 10px; font-weight: bold; font-size: 16px;">SALES INVOICE</td>
-              <td style="padding: 10px; text-align: right; font-size: 11px; line-height: 1.4;">
-                <strong>Bill No:</strong> ${escapeHtml(billNo)}<br/>
-                <strong>Date:</strong> ${escapeHtml(date)}
-              </td>
-            </tr>
-          </table>
-          <table width="100%" cellspacing="0" cellpadding="0" style="border-bottom: 1px solid #000;">
-            <tr>
-              <td width="50%" style="padding: 10px; border-right: 1px solid #000; font-size: 10px; line-height: 1.4; vertical-align: top;">
-                <strong>ANAGHA JEWELLERS</strong><br/>
-                Resala LIC Building,<br/>
-                Apsara Road, Rajagopalachari St,<br/>
-                Governor Peta, VIJAYAWADA - 520002<br/>
-                Phone: +91 9988225888<br/>
-                State Code: Andhra Pradesh
-              </td>
-              <td width="50%" style="padding: 10px; font-size: 10px; line-height: 1.4; vertical-align: top;">
-                <span style="color: #666;">CUSTOMER DETAILS:</span><br/>
-                <strong>${customerName}</strong><br/>
-                Phone: ${customerMobile}<br/>
-                Email: <a href="mailto:${customerEmail}" style="color: #032C5E;">${customerEmail}</a>
-              </td>
-            </tr>
-          </table>
-          <table width="100%" cellspacing="0" cellpadding="0" style="border-bottom: 1px solid #000;">
-            <tr>
-              <td style="padding: 10px; font-size: 10px; line-height: 1.4;">
-                <strong>DELIVERY</strong> · Online<br/>
-                ${escapeHtml(shipName)}${shipEta ? ` · Expected: ${escapeHtml(shipEta)}` : ''}
-              </td>
-            </tr>
-          </table>
-          <table width="100%" cellspacing="0" cellpadding="0">
+    <div style="font-family:Arial,Helvetica,'Segoe UI',sans-serif;background:#fff;padding:16px;color:#000;">
+      <div style="max-width:800px;margin:0 auto;background:#fff;">
+        ${
+          model.logoUrl
+            ? `<div style="text-align:center;margin-bottom:8px;"><img src="${escapeHtml(model.logoUrl)}" alt="Logo" style="max-height:72px;max-width:100%;" /></div>`
+            : ''
+        }
+        <div style="border:1px solid #000;font-size:12px;font-weight:500;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #000;padding:4px 6px;">
+            <div style="font-size:16px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;">${escapeHtml(model.title)}</div>
+            <div style="font-size:11px;">${escapeHtml(model.billNo)} &nbsp; Date : ${escapeHtml(model.date)}</div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:16px;padding:6px;font-size:11px;line-height:1.5;">
+            <div>
+              <div style="font-size:13px;font-weight:700;text-transform:uppercase;">${escapeHtml(model.storeName)}</div>
+              ${model.tagline ? `<div>${escapeHtml(model.tagline)}</div>` : ''}
+              ${model.address ? `<div style="white-space:pre-wrap;">${escapeHtml(model.address)}</div>` : ''}
+              ${model.phone ? `<div>Phone Number : ${escapeHtml(model.phone)}</div>` : ''}
+              ${model.gstin ? `<div>GSTIN : ${escapeHtml(model.gstin)}</div>` : ''}
+              ${model.stateCode ? `<div>State Code : ${escapeHtml(model.stateCode)}</div>` : ''}
+            </div>
+            <div>
+              <div>CUSTOMER DETAILS:</div>
+              <div style="text-transform:uppercase;font-weight:700;">${escapeHtml(model.customerName)}</div>
+              ${model.customerAddress ? `<div style="white-space:pre-wrap;">${escapeHtml(model.customerAddress)}</div>` : ''}
+              ${model.customerMobile ? `<div>Phone Number : ${escapeHtml(model.customerMobile)}</div>` : ''}
+              ${model.customerEmail ? `<div>Email : ${escapeHtml(model.customerEmail)}</div>` : ''}
+            </div>
+          </div>
+          <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
             <thead>
               <tr>
-                <th style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: left; font-size: 10px;">DESCRIPTION</th>
-                <th style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: center; font-size: 10px;">PCS</th>
-                <th style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: center; font-size: 10px;">HSN</th>
-                <th style="padding: 8px; border-bottom: 1px solid #000; border-right: 1px solid #000; text-align: right; font-size: 10px;">Rate</th>
-                <th style="padding: 8px; border-bottom: 1px solid #000; text-align: right; font-size: 10px;">Amount</th>
+                <th style="${th}text-align:left;width:45%;">DESCRIPTION</th>
+                <th style="${th}width:8%;">PCS</th>
+                <th style="${th}width:10%;">HSN</th>
+                <th style="${th}width:17%;">Rate</th>
+                <th style="${th}width:20%;">Amount</th>
               </tr>
             </thead>
             <tbody>
               ${itemsHtml}
+              <tr>
+                <td style="${cell}font-weight:700;">TOTAL</td>
+                <td style="${cell}text-align:center;font-weight:700;">${model.pcsTotal}</td>
+                <td style="${cell}"></td>
+                <td style="${cell}"></td>
+                <td style="${cell}text-align:right;font-weight:700;">${rupee(model.itemsTotal)}</td>
+              </tr>
             </tbody>
           </table>
-          <table width="100%" cellspacing="0" cellpadding="0" style="border-bottom: 1px solid #000;">
-            <tr>
-              <td style="padding: 8px; border-right: 1px solid #000; font-size: 10px; font-weight: bold;">TOTAL</td>
-              <td width="50" style="padding: 8px; border-right: 1px solid #000; text-align: center; font-size: 10px;">${pcsTotal}</td>
-              <td width="50" style="padding: 8px; border-right: 1px solid #000;"></td>
-              <td width="80" style="padding: 8px; border-right: 1px solid #000;"></td>
-              <td width="100" style="padding: 8px; text-align: right; font-size: 11px; font-weight: bold;">₹${totalAmountStr}</td>
-            </tr>
-          </table>
-          <table width="100%" cellspacing="0" cellpadding="0" style="border-bottom: 1px solid #000;">
-            <tr>
-              <td width="60%" style="padding: 10px; border-right: 1px solid #000; font-size: 10px; line-height: 1.4; vertical-align: top;">
-                <strong>AMOUNT IN WORDS</strong><br/>
-                <span style="color: #444;">INR ${totalAmountStr} Only</span><br/><br/>
-                <strong>Payment Mode:</strong> Online / Razorpay
-              </td>
-              <td width="40%" style="padding: 0; vertical-align: top;">
-                <table width="100%" cellspacing="0" cellpadding="0">
-                  <tr>
-                    <td style="padding: 6px 10px; font-size: 10px; border-bottom: 1px solid #ddd;">Items Subtotal</td>
-                    <td style="padding: 6px 10px; font-size: 10px; border-bottom: 1px solid #ddd; text-align: right;">₹${totalAmountStr}</td>
-                  </tr>
-                  <tr>
-                    <td style="padding: 6px 10px; font-size: 10px; border-bottom: 1px solid #000; font-weight: bold;">TOTAL</td>
-                    <td style="padding: 6px 10px; font-size: 11px; border-bottom: 1px solid #000; text-align: right; font-weight: bold;">₹${totalAmountStr}</td>
-                  </tr>
-                  <tr>
-                    <td style="padding: 6px 10px; font-size: 10px; border-bottom: 1px solid #ddd;">Online Transfer</td>
-                    <td style="padding: 6px 10px; font-size: 10px; border-bottom: 1px solid #ddd; text-align: right;">₹${totalAmountStr}</td>
-                  </tr>
-                  <tr>
-                    <td style="padding: 6px 10px; font-size: 10px; font-weight: bold;">Balance Due</td>
-                    <td style="padding: 6px 10px; font-size: 10px; text-align: right; font-weight: bold;">₹0</td>
-                  </tr>
-                </table>
-              </td>
-            </tr>
-          </table>
-          <table width="100%" cellspacing="0" cellpadding="0">
-            <tr>
-              <td style="padding: 10px; font-size: 9px; line-height: 1.4; color: #555; vertical-align: top;">
-                <strong>OUR BANK DETAILS</strong><br/>
-                Bank & Branch: <br/>
-                A/c No: <br/>
-                IFSC:
-              </td>
-              <td style="padding: 10px; text-align: right; font-size: 8px; color: #777; vertical-align: bottom;">
-                E.&O.E :: For Terms & Conditions SEE Overleaf.
-              </td>
-            </tr>
-          </table>
-          <div style="text-align: center; padding: 8px; font-size: 10px; font-weight: bold; border-top: 1px solid #000;">
-            PREMIUM 92.5 SILVER JEWELLERY
+          <div style="display:flex;">
+            <div style="flex:1;padding:8px;font-size:11px;border-right:1px solid #000;">
+              <div style="font-weight:700;margin-bottom:4px;">AMOUNT IN WORDS</div>
+              <div>Rupees ${escapeHtml(numberToWords(model.grandTotal))}</div>
+              <div style="padding-top:16px;">Payment Mode : ${escapeHtml(model.paymentMode)}</div>
+            </div>
+            <div style="width:36%;min-width:180px;font-size:11px;">
+              ${summaryRows
+                .map(
+                  ([label, value, bold], i) => `
+                <div style="display:flex;justify-content:space-between;padding:3px 8px;font-weight:${bold ? 700 : 500};${i ? 'border-top:1px solid #000;' : ''}">
+                  <span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span>
+                </div>`,
+                )
+                .join('')}
+            </div>
           </div>
+          <div style="display:flex;border-top:1px solid #000;">
+            <div style="flex:1;padding:3px 8px;border-right:1px solid #000;"></div>
+            <div style="width:36%;min-width:180px;padding:3px 8px;font-size:10px;">ChqNo :</div>
+          </div>
+          <div style="display:flex;padding:12px 8px 8px;gap:16px;font-size:11px;">
+            ${
+              model.bankDetails
+                ? `<div style="flex:0 1 auto;max-width:50%;"><div style="font-weight:bold;margin-bottom:4px;">OUR BANK DETAILS</div><div style="white-space:pre-wrap;line-height:1.5;">${escapeHtml(model.bankDetails)}</div></div>`
+                : ''
+            }
+            ${
+              model.termsNote
+                ? `<div style="flex:1;margin-left:auto;max-width:50%;font-size:10px;line-height:1.5;white-space:pre-wrap;text-align:right;">${escapeHtml(model.termsNote)}</div>`
+                : ''
+            }
+          </div>
+          ${
+            model.footer
+              ? `<div style="text-align:center;padding:8px;font-size:12px;font-weight:700;border-top:1px solid #000;">${escapeHtml(model.footer)}</div>`
+              : ''
+          }
         </div>
-        <div style="text-align: center; margin-top: 30px;">
-          <a href="${pdfLink}" style="display: inline-block; background-color: #8B4513; color: #ffffff; text-decoration: none; padding: 12px 24px; font-size: 14px; font-weight: bold; border-radius: 4px; border: 1px solid #5a2e0c;">
-            Download PDF — Sales Invoice
+        <div style="text-align:center;margin-top:24px;">
+          <a href="${pdfLink}" style="display:inline-block;background-color:#8B4513;color:#ffffff;text-decoration:none;padding:12px 24px;font-size:14px;font-weight:bold;border-radius:4px;">
+            Download PDF — ${escapeHtml(model.title === 'SALES INVOICE' ? 'Sales Invoice' : 'Bill')}
           </a>
         </div>
       </div>
@@ -293,188 +492,246 @@ export function buildInvoiceHtml(
   `;
 }
 
-function inr(n: number) {
-  return `INR ${n.toLocaleString('en-IN')}`;
+async function fetchLogoBuffer(url: string, localPath?: string) {
+  if (localPath && fs.existsSync(localPath)) {
+    try {
+      return fs.readFileSync(localPath);
+    } catch {
+      // Fall through to the public logo URL.
+    }
+  }
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length ? buf : null;
+  } catch {
+    return null;
+  }
 }
 
-export function renderInvoicePdf(
-  session: {
-    id?: string;
-    amount?: string | number | null;
-    customerName?: string | null;
-    customerMobile?: string | null;
-    customerEmail?: string | null;
-    erpBillNumber?: string | null;
-    erpBillId?: string | null;
-    createdAt?: Date | string | null;
-    shippingMethodName?: string | null;
-    shipping_method_name?: string | null;
-    shippingEta?: string | null;
-    shipping_eta?: string | null;
-  },
+function registerInvoiceFonts(doc: PDFKit.PDFDocument) {
+  if (fs.existsSync(REGULAR_FONT) && fs.existsSync(BOLD_FONT)) {
+    doc.registerFont('Invoice', REGULAR_FONT);
+    doc.registerFont('Invoice-Bold', BOLD_FONT);
+    return { regular: 'Invoice', bold: 'Invoice-Bold' };
+  }
+  return { regular: 'Helvetica', bold: 'Helvetica-Bold' };
+}
+
+export async function renderInvoicePdf(
+  session: InvoiceSession,
   items: Record<string, unknown>[],
+  ctx?: InvoiceRenderContext | null,
 ): Promise<Buffer> {
-  const billNo = invoiceBillNo(session);
-  const date = invoiceDateLabel(session);
-  const lineItems = Array.isArray(items) ? items : [];
-  const totalAmount = Number(session.amount);
-  const total = Number.isFinite(totalAmount) ? totalAmount : 0;
-  const totalStr = total.toLocaleString('en-IN');
-  const pcsTotal = lineItems.reduce((sum, item) => sum + lineQty(item), 0);
+  const model = resolveInvoiceModel(session, items, ctx);
+  const logo = await fetchLogoBuffer(model.logoUrl, model.logoPath);
 
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 40 });
+    const doc = new PDFDocument({ size: 'A4', margin: 30 });
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const navy = '#032C5E';
-    const pageWidth = doc.page.width - 80;
-    let y = 40;
+    const fonts = registerInvoiceFonts(doc);
+    const left = 30;
+    const right = 565;
+    const boxWidth = right - left;
+    let y = 30;
 
-    doc.fontSize(11).fillColor(navy).font('Helvetica-Bold').text('ANAGHA JEWELLERS', 40, y, {
-      width: pageWidth,
-      align: 'center',
-    });
-    y += 22;
-    doc.fontSize(16).fillColor('#000').text('SALES INVOICE', 40, y, { width: pageWidth, align: 'left' });
+    if (logo) {
+      try {
+        doc.image(logo, left, y, { fit: [boxWidth, 70], align: 'center' });
+        y += 78;
+      } catch {
+        // Skip a logo the PDF engine cannot decode.
+      }
+    }
+
+    const boxStartY = y;
+    doc.font(fonts.bold).fontSize(14).fillColor('#000').text(model.title, 36, y + 6);
     doc
+      .font(fonts.regular)
       .fontSize(9)
-      .font('Helvetica')
-      .text(`Bill No: ${billNo}\nDate: ${date}`, 40, y, { width: pageWidth, align: 'right' });
-    y += 36;
+      .text(`${model.billNo}    Date : ${model.date}`, 300, y + 8, { align: 'right', width: 259 });
+    y += 28;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
 
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#000').stroke();
-    y += 10;
+    const addressTop = y + 6;
+    const shopWidth = 300;
+    doc.font(fonts.bold).fontSize(12).text(model.storeName, 36, addressTop, { width: shopWidth });
+    let shopY = addressTop + 14;
+    doc.font(fonts.regular).fontSize(9);
+    if (model.tagline) {
+      doc.text(model.tagline, 36, shopY, { width: shopWidth });
+      shopY += 11;
+    }
+    if (model.address) {
+      const h = doc.heightOfString(model.address, { width: shopWidth });
+      doc.text(model.address, 36, shopY, { width: shopWidth });
+      shopY += h + 2;
+    }
+    if (model.phone) {
+      doc.text(`Phone Number : ${model.phone}`, 36, shopY, { width: shopWidth });
+      shopY += 11;
+    }
+    if (model.gstin) {
+      doc.text(`GSTIN : ${model.gstin}`, 36, shopY, { width: shopWidth });
+      shopY += 11;
+    }
+    if (model.stateCode) {
+      doc.text(`State Code : ${model.stateCode}`, 36, shopY, { width: shopWidth });
+      shopY += 11;
+    }
 
-    doc.font('Helvetica-Bold').fontSize(9).text('ANAGHA JEWELLERS', 40, y);
-    doc
-      .font('Helvetica')
-      .fontSize(8)
-      .text(
-        'Resala LIC Building,\nApsara Road, Rajagopalachari St,\nGovernor Peta, VIJAYAWADA - 520002\nPhone: +91 9988225888\nState Code: Andhra Pradesh',
-        40,
-        y + 12,
-        { width: pageWidth / 2 - 10 },
-      );
-    doc.font('Helvetica').fillColor('#666').text('CUSTOMER DETAILS:', 40 + pageWidth / 2, y);
-    doc
-      .fillColor('#000')
-      .font('Helvetica-Bold')
-      .text(String(session.customerName || 'N/A').toUpperCase(), 40 + pageWidth / 2, y + 12, {
-        width: pageWidth / 2,
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(8)
-      .text(
-        `Phone: ${session.customerMobile || 'N/A'}\nEmail: ${session.customerEmail || ''}`,
-        40 + pageWidth / 2,
-        y + 26,
-        { width: pageWidth / 2 },
-      );
-    y += 90;
-    const shipName = String(session.shippingMethodName || session.shipping_method_name || 'Online delivery').trim();
-    const shipEta = String(session.shippingEta || session.shipping_eta || '').trim();
-    doc.font('Helvetica').fontSize(8).fillColor('#000').text(
-      `Delivery: Online · ${shipName}${shipEta ? ` · Expected: ${shipEta}` : ''}`,
-      40,
-      y,
-      { width: pageWidth },
-    );
-    y += 16;
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).stroke();
-    y += 8;
+    const custX = 360;
+    const custW = 199;
+    let custY = addressTop;
+    doc.font(fonts.regular).fontSize(9).text('CUSTOMER DETAILS:', custX, custY, { width: custW });
+    custY += 11;
+    doc.font(fonts.bold).text(model.customerName.toUpperCase(), custX, custY, { width: custW });
+    custY += 11;
+    doc.font(fonts.regular);
+    if (model.customerAddress) {
+      const h = doc.heightOfString(model.customerAddress, { width: custW });
+      doc.text(model.customerAddress, custX, custY, { width: custW });
+      custY += h + 2;
+    }
+    if (model.customerMobile) {
+      doc.text(`Phone Number : ${model.customerMobile}`, custX, custY, { width: custW });
+      custY += 11;
+    }
+    if (model.customerEmail) {
+      doc.text(`Email : ${model.customerEmail}`, custX, custY, { width: custW });
+      custY += 11;
+    }
+
+    y = Math.max(shopY, custY) + 6;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
 
     const cols = {
-      desc: 40,
-      pcs: 40 + pageWidth * 0.48,
-      hsn: 40 + pageWidth * 0.58,
-      rate: 40 + pageWidth * 0.7,
-      amt: 40 + pageWidth * 0.85,
+      desc: 36,
+      descW: 208,
+      pcs: 250,
+      pcsW: 50,
+      hsn: 300,
+      hsnW: 50,
+      rate: 350,
+      rateW: 94,
+      amount: 450,
+      amountW: 109,
+      vLines: [250, 300, 350, 450],
     };
-    doc.font('Helvetica-Bold').fontSize(8);
-    doc.text('DESCRIPTION', cols.desc, y);
-    doc.text('PCS', cols.pcs, y);
-    doc.text('HSN', cols.hsn, y);
-    doc.text('Rate', cols.rate, y, { width: 70, align: 'right' });
-    doc.text('Amount', cols.amt, y, { width: 70, align: 'right' });
-    y += 14;
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).stroke();
-    y += 8;
+    const tableHeaderY = y;
+    doc.font(fonts.bold).fontSize(9);
+    doc.text('DESCRIPTION', cols.desc, y + 6, { width: cols.descW - 6 });
+    doc.text('PCS', cols.pcs, y + 6, { width: cols.pcsW, align: 'center' });
+    doc.text('HSN', cols.hsn, y + 6, { width: cols.hsnW, align: 'center' });
+    doc.text('Rate', cols.rate, y + 6, { width: cols.rateW, align: 'right' });
+    doc.text('Amount', cols.amount, y + 6, { width: cols.amountW, align: 'right' });
+    y += 22;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
 
-    doc.font('Helvetica').fontSize(8);
-    for (const item of lineItems) {
-      const amount = lineAmount(item);
-      const name = String(item.name || 'Jewellery Item');
-      const tag = String(item.tag_number || '');
-      const desc = tag ? `${name}\n${tag}` : name;
-      const descHeight = doc.heightOfString(desc, { width: pageWidth * 0.46 });
-      if (y + descHeight > doc.page.height - 80) {
+    for (const item of model.lineItems) {
+      const name = itemName(item).toUpperCase();
+      const tagLine = itemTagLine(item, model.profile);
+      const desc = tagLine ? `${name}\n${tagLine}` : name;
+      const descH = Math.max(22, doc.heightOfString(desc, { width: cols.descW - 6 }) + 8);
+      if (y + descH > 760) {
         doc.addPage();
         y = 40;
       }
-      doc.font('Helvetica-Bold').text(name, cols.desc, y, { width: pageWidth * 0.46 });
-      if (tag) {
-        doc.font('Helvetica').fillColor('#666').text(tag, cols.desc, y + 11, { width: pageWidth * 0.46 });
-        doc.fillColor('#000');
+      doc.font(fonts.bold).fontSize(9).text(name, cols.desc, y + 5, { width: cols.descW - 6 });
+      if (tagLine) {
+        doc.font(fonts.regular).fontSize(8).text(tagLine, cols.desc, y + 16, { width: cols.descW - 6 });
       }
-      doc.font('Helvetica').text(String(lineQty(item)), cols.pcs, y);
-      doc.text(INVOICE_HSN, cols.hsn, y);
-      doc.text(inr(amount), cols.rate, y, { width: 70, align: 'right' });
-      doc.text(inr(amount), cols.amt, y, { width: 70, align: 'right' });
-      y += Math.max(descHeight, 22) + 6;
+      const amount = rupee(lineAmount(item));
+      doc.font(fonts.regular).fontSize(9);
+      doc.text(String(lineQty(item)), cols.pcs, y + 5, { width: cols.pcsW, align: 'center' });
+      doc.text(String(item.hsn || INVOICE_HSN), cols.hsn, y + 5, { width: cols.hsnW, align: 'center' });
+      doc.text(amount, cols.rate, y + 5, { width: cols.rateW, align: 'right' });
+      doc.text(amount, cols.amount, y + 5, { width: cols.amountW, align: 'right' });
+      y += descH;
+      doc.moveTo(left, y).lineTo(right, y).stroke('#000');
     }
 
-    y += 4;
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).stroke();
-    y += 8;
-    doc.font('Helvetica-Bold').fontSize(9);
-    doc.text('TOTAL', cols.desc, y);
-    doc.text(String(pcsTotal), cols.pcs, y);
-    doc.text(inr(total), cols.amt, y, { width: 70, align: 'right' });
-    y += 20;
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).stroke();
+    doc.font(fonts.bold).fontSize(9);
+    doc.text('TOTAL', cols.desc, y + 5, { width: cols.descW - 6 });
+    doc.text(String(model.pcsTotal), cols.pcs, y + 5, { width: cols.pcsW, align: 'center' });
+    doc.text(rupee(model.itemsTotal), cols.amount, y + 5, { width: cols.amountW, align: 'right' });
+    y += 22;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
+    cols.vLines.forEach((x) => {
+      doc.moveTo(x, tableHeaderY).lineTo(x, y).stroke('#000');
+    });
+
+    const summaryRows: Array<{ label: string; value: string; bold?: boolean }> = [
+      { label: 'Gross Amount', value: rupee(model.itemsTotal), bold: true },
+    ];
+    if (model.discount) summaryRows.push({ label: 'Discount', value: `-${rupee(model.discount)}` });
+    if (model.shipping) summaryRows.push({ label: 'Shipping', value: rupee(model.shipping) });
+    summaryRows.push({ label: 'NET PAYABLE', value: rupee(model.grandTotal), bold: true });
+    if (model.cashAmount) summaryRows.push({ label: 'Cash', value: rupee(model.cashAmount) });
+    summaryRows.push({ label: 'Bank / UPI', value: rupee(model.bankAmount || model.grandTotal) });
+    summaryRows.push({ label: 'Total Received', value: rupee(model.received), bold: true });
+
+    const summarySplitX = 372;
+    const summaryRowH = 14;
+    const summaryHeight = Math.max(80, summaryRows.length * summaryRowH + 8);
+    doc.font(fonts.bold).fontSize(9).text('AMOUNT IN WORDS', 36, y + 6);
+    doc.font(fonts.regular).fontSize(9).text(`Rupees ${numberToWords(model.grandTotal)}`, 36, y + 18, {
+      width: summarySplitX - 46,
+    });
+    doc.font(fonts.regular).fontSize(9).text(`Payment Mode : ${model.paymentMode}`, 36, y + summaryHeight - 16, {
+      width: summarySplitX - 46,
+    });
+    doc.moveTo(summarySplitX, y).lineTo(summarySplitX, y + summaryHeight).stroke('#000');
+    let summaryY = y + 2;
+    summaryRows.forEach((row, i) => {
+      if (i > 0) doc.moveTo(summarySplitX, summaryY).lineTo(right, summaryY).stroke('#000');
+      doc.font(row.bold ? fonts.bold : fonts.regular).fontSize(9);
+      doc.text(row.label, summarySplitX + 6, summaryY + 2, { width: 110 });
+      doc.text(row.value, 480, summaryY + 2, { width: 79, align: 'right' });
+      summaryY += summaryRowH;
+    });
+    y += summaryHeight;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
+
+    doc.moveTo(summarySplitX, y).lineTo(summarySplitX, y + 16).stroke('#000');
+    doc.font(fonts.regular).fontSize(9).text('ChqNo :', summarySplitX + 6, y + 3);
+    y += 16;
+    doc.moveTo(left, y).lineTo(right, y).stroke('#000');
+
     y += 12;
-
-    doc.font('Helvetica-Bold').fontSize(8).text('AMOUNT IN WORDS', 40, y);
-    doc.font('Helvetica').text(`INR ${totalStr} Only`, 40, y + 12);
-    doc.font('Helvetica-Bold').text('Payment Mode: ', 40, y + 28, { continued: true });
-    doc.font('Helvetica').text('Online / Razorpay');
-
-    const rightX = 40 + pageWidth * 0.55;
-    doc.font('Helvetica').fontSize(8);
-    doc.text('Items Subtotal', rightX, y);
-    doc.text(inr(total), rightX + 90, y, { width: 80, align: 'right' });
-    doc.font('Helvetica-Bold').text('TOTAL', rightX, y + 14);
-    doc.text(inr(total), rightX + 90, y + 14, { width: 80, align: 'right' });
-    doc.font('Helvetica').text('Online Transfer', rightX, y + 28);
-    doc.text(inr(total), rightX + 90, y + 28, { width: 80, align: 'right' });
-    doc.font('Helvetica-Bold').text('Balance Due', rightX, y + 42);
-    doc.text('INR 0', rightX + 90, y + 42, { width: 80, align: 'right' });
-
-    y += 70;
-    doc.font('Helvetica-Bold').fontSize(8).text('OUR BANK DETAILS', 40, y);
-    doc
-      .font('Helvetica')
-      .fontSize(8)
-      .fillColor('#555')
-      .text('Bank & Branch:\nA/c No:\nIFSC:', 40, y + 12);
-    doc
-      .fillColor('#777')
-      .fontSize(7)
-      .text('E.&O.E :: For Terms & Conditions SEE Overleaf.', 40, y + 12, {
-        width: pageWidth,
+    if (model.bankDetails) {
+      doc.font(fonts.bold).fontSize(9).text('OUR BANK DETAILS', 36, y);
+      doc.font(fonts.regular).fontSize(9).text(model.bankDetails, 36, y + 12, { width: 250 });
+    }
+    if (model.termsNote) {
+      doc.font(fonts.regular).fontSize(8).text(model.termsNote, 300, y + (model.bankDetails ? 12 : 0), {
+        width: 259,
         align: 'right',
       });
-    y += 60;
-    doc.moveTo(40, y).lineTo(40 + pageWidth, y).strokeColor('#000').stroke();
-    doc
-      .fillColor('#000')
-      .font('Helvetica-Bold')
-      .fontSize(9)
-      .text('PREMIUM 92.5 SILVER JEWELLERY', 40, y + 10, { width: pageWidth, align: 'center' });
+    }
+    y += Math.max(model.bankDetails ? 48 : 0, model.termsNote ? 36 : 0) + 8;
+
+    if (model.footer) {
+      doc.font(fonts.bold).fontSize(10).text(model.footer, 36, y + 5, { width: 503, align: 'center' });
+      y += 22;
+    }
+
+    doc.lineWidth(1).rect(left, boxStartY, boxWidth, y + 5 - boxStartY).stroke('#000');
+
+    if (model.termsPolicies) {
+      doc.addPage({ size: 'A4', margin: 40 });
+      doc.font(fonts.bold).fontSize(12).text('Terms & Conditions', 40, 48, { width: 515, align: 'center' });
+      doc.font(fonts.regular).fontSize(9).fillColor('#222').text(model.termsPolicies, 40, 76, {
+        width: 515,
+        lineGap: 3,
+      });
+    }
 
     doc.end();
   });

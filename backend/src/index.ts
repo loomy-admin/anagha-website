@@ -27,6 +27,8 @@ import erpVisibilityRoutes from './routes/erpVisibility.js';
 import contactInfoRoutes from './routes/contactInfo.js';
 import searchSuggestionsRoutes from './routes/searchSuggestions.js';
 import shippingConfigRoutes from './routes/shippingConfig.js';
+import { adminPromotionsRouter, publicPromotionsRouter } from './routes/promotions.js';
+import geocodeRoutes from './routes/geocode.js';
 import catalogImportRoutes, { scheduledSyncRouter } from './routes/catalogImport.js';
 import catalogItemsRoutes from './routes/catalogItems.js';
 import catalogRoutes from './routes/catalog.js';
@@ -92,6 +94,8 @@ app.use('/api/site/policies', policiesConfigRoutes);
 app.use('/api/site/search-suggestions', searchSuggestionsRoutes);
 app.use('/api/site/landing', landingConfigRoutes);
 app.use('/api/site/shipping', shippingConfigRoutes);
+app.use('/api/site/promotions', publicPromotionsRouter);
+app.use('/api/site/geocode', geocodeRoutes);
 
 // Cloud Scheduler: ERP catalog sync every 15 minutes.
 app.use('/api/internal/catalog-sync', scheduledSyncRouter);
@@ -117,6 +121,7 @@ app.use('/api/upload/erp-visibility', erpVisibilityRoutes);
 app.use('/api/upload/contact', contactInfoRoutes);
 app.use('/api/upload/search-suggestions', searchSuggestionsRoutes);
 app.use('/api/upload/shipping', shippingConfigRoutes);
+app.use('/api/upload/promotions', adminPromotionsRouter);
 app.use('/api/upload/catalog/items', catalogItemsRoutes);
 app.use('/api/upload/catalog', catalogImportRoutes);
 

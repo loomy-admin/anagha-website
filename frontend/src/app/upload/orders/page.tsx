@@ -5,15 +5,19 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import { formatDisplayPrice } from '@/lib/erpCatalog';
 import { formatOrderAddressLines } from '@/lib/orderAddress';
-import { fetchAdminOrders, updateAdminOrder } from '@/lib/shipping';
+import { cancelAdminOrder, fetchAdminOrders, retryAdminRefund, updateAdminOrder } from '@/lib/shipping';
 import { orderLineItems, publicOrderId, type CheckoutSession } from '@/lib/checkout';
+import { CANCEL_REASONS, type CancelReasonCode } from '@/lib/cancelReasons';
+import { refundStatusLabel } from '@/lib/orderStatus';
 import DateRangeCalendar from '@/components/DateRangeCalendar';
 
 const STATUSES = [
-  { id: 'paid', label: 'Paid' },
+  { id: 'paid', label: 'Confirmed' },
   { id: 'packed', label: 'Packed' },
-  { id: 'shipped', label: 'Shipped' },
+  { id: 'shipped', label: 'Dispatched' },
+  { id: 'out_for_delivery', label: 'Out for Delivery' },
   { id: 'delivered', label: 'Delivered' },
+  { id: 'cancelled', label: 'Cancelled' },
 ];
 
 const COURIERS = ['DTDC', 'Blue Dart', 'Delhivery', 'India Post', 'Professional Couriers', 'Other'];
@@ -64,6 +68,10 @@ export default function AdminOrdersPage() {
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [cancelOrder, setCancelOrder] = useState<CheckoutSession | null>(null);
+  const [reasonCode, setReasonCode] = useState<CancelReasonCode>('changed_mind');
+  const [reasonText, setReasonText] = useState('');
+  const [cancelling, setCancelling] = useState(false);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [mode, setMode] = useState<'all' | 'today' | 'month' | 'range'>('all');
@@ -108,6 +116,38 @@ export default function AdminOrdersPage() {
 
   function patchDraft(id: string, patch: Partial<Draft>) {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }
+
+  async function submitAdminCancel() {
+    if (!cancelOrder) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const updated = (await cancelAdminOrder(cancelOrder.id, {
+        reason_code: reasonCode,
+        reason_text: reasonCode === 'other' ? reasonText : undefined,
+      })) as CheckoutSession;
+      setOrders((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+      setCancelOrder(null);
+      setReasonText('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not cancel order');
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function retryRefund(id: string) {
+    setSavingId(id);
+    setError(null);
+    try {
+      const updated = (await retryAdminRefund(id)) as CheckoutSession;
+      setOrders((prev) => prev.map((row) => (row.id === id ? { ...row, ...updated } : row)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not retry refund');
+    } finally {
+      setSavingId(null);
+    }
   }
 
   async function save(id: string) {
@@ -213,7 +253,7 @@ export default function AdminOrdersPage() {
             <div>
               <h1 className="text-3xl font-display font-bold text-navy">Orders</h1>
               <p className="text-sm text-gray-500 mt-1">
-                Pack, ship, and mark delivered. Tracking shows on the customer order page.
+                Update Confirmed, Packed, Dispatched, Out for Delivery, and Delivered. Cancel is available until the order is dispatched.
               </p>
             </div>
           </div>
@@ -365,22 +405,38 @@ export default function AdminOrdersPage() {
                           </td>
                           <td className="px-3 py-3 text-right whitespace-nowrap">
                             <p className="font-bold text-[#222]">{formatDisplayPrice(order.amount)}</p>
+                            {order.promo?.discount ? (
+                              <p className="text-gray-400">
+                                {order.promo.coupon?.code || order.promo.offer?.name || 'Offer'} −
+                                {formatDisplayPrice(order.promo.discount)}
+                              </p>
+                            ) : null}
                             {order.shipping_amount ? (
                               <p className="text-gray-400">incl. {formatDisplayPrice(order.shipping_amount)} shipping</p>
                             ) : null}
                           </td>
                           <td className="px-3 py-3">
-                            <select
-                              value={draft.status}
-                              onChange={(e) => patchDraft(order.id, { status: e.target.value })}
-                              className={inputClass}
-                            >
-                              {STATUSES.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.label}
-                                </option>
-                              ))}
-                            </select>
+                            {order.status === 'cancelled' ? (
+                              <div>
+                                <p className="font-semibold text-rose-700">Cancelled</p>
+                                {order.cancel_reason ? <p className="text-gray-500 mt-1">{order.cancel_reason}</p> : null}
+                                {refundStatusLabel(order.refund_status) ? (
+                                  <p className="text-gray-500 mt-1">{refundStatusLabel(order.refund_status)}</p>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <select
+                                value={draft.status}
+                                onChange={(e) => patchDraft(order.id, { status: e.target.value })}
+                                className={inputClass}
+                              >
+                                {STATUSES.filter((s) => s.id !== 'cancelled').map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </td>
                           <td className="px-3 py-3 space-y-1.5">
                             <select
@@ -428,15 +484,40 @@ export default function AdminOrdersPage() {
                               placeholder="Tracking URL"
                             />
                           </td>
-                          <td className="px-3 py-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => save(order.id)}
-                              disabled={savingId === order.id}
-                              className="bg-navy text-white text-[10px] font-bold uppercase tracking-widest px-4 py-2 rounded-full disabled:opacity-60"
-                            >
-                              {savingId === order.id ? 'Saving…' : 'Update'}
-                            </button>
+                          <td className="px-3 py-3 whitespace-nowrap space-y-2">
+                            {order.status !== 'cancelled' ? (
+                              <button
+                                type="button"
+                                onClick={() => save(order.id)}
+                                disabled={savingId === order.id}
+                                className="bg-navy text-white text-[10px] font-bold uppercase tracking-widest px-4 py-2 rounded-full disabled:opacity-60"
+                              >
+                                {savingId === order.id ? 'Saving…' : 'Update'}
+                              </button>
+                            ) : null}
+                            {order.can_cancel_admin ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelOrder(order);
+                                  setReasonCode('changed_mind');
+                                  setReasonText('');
+                                }}
+                                className="block text-[10px] font-bold uppercase tracking-widest text-rose-700"
+                              >
+                                Cancel
+                              </button>
+                            ) : null}
+                            {order.status === 'cancelled' && order.cancelled_at && order.refund_status !== 'processed' ? (
+                              <button
+                                type="button"
+                                onClick={() => void retryRefund(order.id)}
+                                disabled={savingId === order.id}
+                                className="block text-[10px] font-bold uppercase tracking-widest text-navy disabled:opacity-60"
+                              >
+                                Retry refund
+                              </button>
+                            ) : null}
                           </td>
                         </tr>
                       );
@@ -448,6 +529,59 @@ export default function AdminOrdersPage() {
           </>
         )}
       </main>
+
+      {cancelOrder ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
+            <h3 className="text-lg font-bold text-navy">Cancel {publicOrderId(cancelOrder)}?</h3>
+            <p className="mt-2 text-sm text-gray-600">
+              This restocks the jewellery and starts a full Razorpay refund to the original payment method.
+            </p>
+            <div className="mt-4 space-y-2">
+              {CANCEL_REASONS.map((reason) => (
+                <label key={reason.code} className="flex items-start gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="admin-cancel-reason"
+                    className="mt-1"
+                    checked={reasonCode === reason.code}
+                    onChange={() => setReasonCode(reason.code)}
+                  />
+                  <span>{reason.label}</span>
+                </label>
+              ))}
+            </div>
+            {reasonCode === 'other' ? (
+              <textarea
+                value={reasonText}
+                onChange={(e) => setReasonText(e.target.value)}
+                maxLength={200}
+                rows={3}
+                placeholder="Please tell us the reason"
+                className="mt-3 w-full rounded-xl border border-gray-200 px-3 py-2 text-sm outline-none focus:border-navy"
+              />
+            ) : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelOrder(null)}
+                disabled={cancelling}
+                className="rounded-full border border-gray-200 px-4 py-2 text-sm font-semibold"
+              >
+                Keep order
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitAdminCancel()}
+                disabled={cancelling || (reasonCode === 'other' && reasonText.trim().length < 3)}
+                className="rounded-full bg-rose-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {cancelling ? 'Cancelling…' : 'Confirm cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
