@@ -14,6 +14,7 @@ import { fetchMe, type WebsiteCustomer, type ShippingAddress } from '@/lib/auth'
 import { fetchShippingMethods, type ShippingMethod } from '@/lib/shipping';
 import PromoPanel from '@/components/PromoPanel';
 import { loadAppliedPromo, type PromoQuote } from '@/lib/promotions';
+import { isPlacedOrderStatus } from '@/lib/orderStatus';
 
 async function loadItem(tag: string): Promise<CatalogItem | null> {
   try {
@@ -52,6 +53,7 @@ export default function CheckoutForm() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quote, setQuote] = useState<PromoQuote | null>(null);
+  const [quotingPromos, setQuotingPromos] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,7 +153,7 @@ export default function CheckoutForm() {
   const payable = itemsPayable + shippingCharge;
 
   async function onPay() {
-    if (!items.length || !customer || submitting) return;
+    if (!items.length || !customer || submitting || quotingPromos) return;
     if (!selectedAddressId) {
       setError('Please select a shipping address before proceeding.');
       return;
@@ -183,7 +185,7 @@ export default function CheckoutForm() {
         throw new Error('Checkout session could not be started');
       }
 
-      if (paymentMethod === 'cod' || payment?.mode === 'cod' || session.status === 'paid') {
+      if (paymentMethod === 'cod' || payment?.mode === 'cod' || isPlacedOrderStatus(session.status)) {
         window.location.assign(`/checkout/thanks?session=${encodeURIComponent(session.id)}`);
         return;
       }
@@ -401,7 +403,7 @@ export default function CheckoutForm() {
           <button
             type="button"
             onClick={onPay}
-            disabled={submitting}
+            disabled={submitting || quotingPromos}
             className="w-full sm:w-auto bg-[#f1592a] hover:bg-[#d94a1f] disabled:opacity-60 text-white font-bold text-[12px] uppercase tracking-widest px-10 py-3.5 rounded-full transition-colors"
           >
             {submitting
@@ -415,7 +417,7 @@ export default function CheckoutForm() {
         </div>
 
         <aside className="lg:col-span-2 space-y-4">
-          <PromoPanel tags={items.map((item) => item.tag_number)} onQuote={setQuote} />
+          <PromoPanel tags={items.map((item) => item.tag_number)} onQuote={setQuote} onBusyChange={setQuotingPromos} />
           <div className="border border-gray-100 rounded-lg p-5 bg-[#fafafa]">
             <p className="text-[11px] uppercase tracking-widest text-gray-400 mb-4">Order summary</p>
             <div className="space-y-4">

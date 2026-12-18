@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatDisplayPrice } from '@/lib/erpCatalog';
 import {
   fetchPublicPromotions,
+  clearPendingPromo,
   loadAppliedPromo,
+  loadPendingPromo,
   promoBenefit,
   quotePromotions,
   saveAppliedPromo,
@@ -16,9 +18,11 @@ import {
 export default function PromoPanel({
   tags,
   onQuote,
+  onBusyChange,
 }: {
   tags: string[];
   onQuote?: (quote: PromoQuote | null) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [available, setAvailable] = useState<Promotion[]>([]);
   const [quote, setQuote] = useState<PromoQuote | null>(null);
@@ -26,63 +30,61 @@ export default function PromoPanel({
   const [offerCode, setOfferCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const latestRequest = useRef(0);
   const tagKey = tags.join('|');
 
   async function refresh(next?: AppliedPromoChoice) {
+    const request = ++latestRequest.current;
     if (!tags.length) {
       setQuote(null);
+      setBusy(false);
       onQuote?.(null);
+      onBusyChange?.(false);
       return;
     }
+
     const previous = loadAppliedPromo();
-    const saved = { ...previous, ...next };
+    const pending = next ? null : loadPendingPromo();
+    const selected = next ?? pending;
+    let choice = { ...previous, ...selected };
+    const quoteFor = (applied: AppliedPromoChoice) => quotePromotions({ tag_numbers: tags, ...applied });
+    let data: PromoQuote | null;
     setBusy(true);
+    onBusyChange?.(true);
     setError(null);
     try {
-      const data = await quotePromotions({
-        tag_numbers: tags,
-        coupon_code: saved.coupon_code,
-        offer_code: saved.offer_code,
-        offer_id: saved.offer_id,
-        skip_offer: saved.skip_offer,
-        skip_coupon: saved.skip_coupon,
-      });
-      setQuote(data);
-      onQuote?.(data);
-      saveAppliedPromo({
-        coupon_code: saved.coupon_code,
-        offer_id: saved.offer_id,
-        offer_code: saved.offer_code,
-        skip_offer: saved.skip_offer,
-        skip_coupon: saved.skip_coupon,
-      });
+      data = await quoteFor(choice);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not apply';
-      setError(message);
-      saveAppliedPromo(previous);
-      const fallback = await quotePromotions({
-        tag_numbers: tags,
-        coupon_code: previous.coupon_code,
-        offer_code: previous.offer_code,
-        offer_id: previous.offer_id,
-        skip_offer: previous.skip_offer,
-        skip_coupon: previous.skip_coupon,
-      }).catch(() => quotePromotions({ tag_numbers: tags }).catch(() => null));
-      if (!fallback && previous.coupon_code) {
-        saveAppliedPromo({
-          offer_id: previous.offer_id,
-          offer_code: previous.offer_code,
-          skip_offer: previous.skip_offer,
-        });
+      if (latestRequest.current !== request) return;
+      setError(err instanceof Error ? err.message : 'Could not apply promotion');
+      choice = previous;
+      data = selected ? await quoteFor(previous).catch(() => null) : null;
+      if (!data) {
+        choice = {};
+        data = await quoteFor(choice).catch(() => null);
       }
-      setQuote(fallback);
-      onQuote?.(fallback);
-    } finally {
-      setBusy(false);
     }
+
+    if (latestRequest.current !== request) return;
+    try {
+      if (data) {
+        saveAppliedPromo(choice);
+        if (pending) clearPendingPromo();
+      }
+    } catch {
+      setError('Could not save the promotion for checkout');
+      data = null;
+    }
+    setQuote(data);
+    onQuote?.(data);
+    setBusy(false);
+    onBusyChange?.(false);
   }
 
   useEffect(() => {
+    if (window.location.hash === '#offers-and-coupons') {
+      document.getElementById('offers-and-coupons')?.scrollIntoView();
+    }
     fetchPublicPromotions()
       .then((data) => setAvailable(data.promotions))
       .catch(() => setAvailable([]));
@@ -92,6 +94,9 @@ export default function PromoPanel({
     setCoupon('');
     setOfferCode('');
     void refresh();
+    return () => {
+      latestRequest.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tagKey]);
 
@@ -128,8 +133,9 @@ export default function PromoPanel({
   }
 
   return (
-    <div className="border border-gray-100 rounded-xl p-4 bg-white space-y-4">
+    <div id="offers-and-coupons" className="scroll-mt-24 border border-gray-100 rounded-xl p-4 bg-white space-y-4">
       <p className="text-[11px] uppercase tracking-widest text-gray-400">Offers & coupons</p>
+      {error ? <p role="status" className="text-[12px] text-red-600">{error}</p> : null}
 
       <section className="space-y-2">
         <p className="text-[12px] font-semibold text-[#222]">Offers</p>
@@ -140,12 +146,14 @@ export default function PromoPanel({
               <div key={promo.id} className="text-[12px] text-[#032C5E] bg-[#f7f9fc] rounded-lg px-3 py-2">
                 <span className="font-semibold">{promo.name}</span>
                 <span className="text-gray-500"> · {promoBenefit(promo)}</span>
+                {promo.apply_mode === 'manual' && promo.code ? <span className="ml-2 font-semibold">{promo.code}</span> : null}
                 {applied ? (
                   <>
                     <span className="block text-[#032C5E] mt-0.5">{formatDisplayPrice(quote.offer?.discount)}</span>
                     <span className="block text-[11px] font-semibold uppercase tracking-wide mt-1">Applied</span>
                     <button
                       type="button"
+                      disabled={busy}
                       className="text-[12px] text-gray-500 hover:underline mt-1"
                       onClick={() => {
                         setOfferCode('');
@@ -223,6 +231,7 @@ export default function PromoPanel({
             <span className="block text-[11px] font-semibold uppercase tracking-wide mt-1">Applied</span>
             <button
               type="button"
+              disabled={busy}
               className="text-[12px] text-gray-500 hover:underline mt-1"
               onClick={() => {
                 setCoupon('');
@@ -245,6 +254,7 @@ export default function PromoPanel({
             >
               <span className="font-semibold text-[#f1592a]">{promo.name}</span>
               <span className="text-gray-500"> · {promoBenefit(promo)}</span>
+              <span className="block font-semibold text-[#032C5E]">{promo.code} · Apply coupon</span>
             </button>
           ))}
         <form
@@ -275,8 +285,6 @@ export default function PromoPanel({
           <p className="text-[12px] text-gray-500">This coupon is already applied</p>
         ) : null}
       </section>
-
-      {error ? <p className="text-[12px] text-red-600">{error}</p> : null}
     </div>
   );
 }

@@ -289,7 +289,7 @@ function itemsBlock(view: OrderView) {
     </tr>`;
 }
 
-function paidTotal(view: OrderView) {
+function paidTotal(view: OrderView, label = 'Total paid') {
   return `
     <tr>
       <td style="padding:4px 28px 16px;">
@@ -307,7 +307,7 @@ function paidTotal(view: OrderView) {
             <td style="padding:6px 0;text-align:right;">${view.shippingAmount > 0 ? rupees(view.shippingAmount) : 'Free'}</td>
           </tr>
           <tr>
-            <td style="padding:10px 0 0;border-top:1px solid #eee;font-weight:bold;color:#032C5E;">Total paid</td>
+            <td style="padding:10px 0 0;border-top:1px solid #eee;font-weight:bold;color:#032C5E;">${label}</td>
             <td style="padding:10px 0 0;border-top:1px solid #eee;text-align:right;font-weight:bold;color:#032C5E;">${rupees(view.totalAmount)}</td>
           </tr>
         </table>
@@ -319,23 +319,22 @@ function cta(href: string, label: string, color: string) {
   return `<a href="${escapeHtml(href)}" style="display:inline-block;background:${color};color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:999px;font-size:13px;font-weight:bold;margin:0 6px 10px;">${escapeHtml(label)}</a>`;
 }
 
-/** After payment — order placed, invoice already sent separately. */
+/** Sent after the store confirms the order. */
 export function confirmationHtml(session: Record<string, unknown>, items: LineItem[] = []) {
   const view = orderView(session, items);
   const body = `
     <tr>
       <td style="padding:28px 28px 8px;">
         <div style="display:inline-block;background:#c2410c;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Order confirmed</div>
-        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Thank you. We have received your order.</h1>
+        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Your order is confirmed.</h1>
         <p style="margin:0;color:#666;font-size:14px;line-height:1.6;">
-          Hello ${escapeHtml(view.name)}, your payment is complete. A sales invoice was emailed separately.
-          This is an online delivery order. Our team will now prepare your jewellery.
+          Hello ${escapeHtml(view.name)}, our team will now prepare your jewellery for delivery.
         </p>
       </td>
     </tr>
     ${orderBox(view)}
     ${itemsBlock(view)}
-    ${paidTotal(view)}
+    ${paidTotal(view, 'Order total')}
     <tr>
       <td style="padding:0 28px 20px;">
         <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#888;font-weight:bold;">Deliver to</p>

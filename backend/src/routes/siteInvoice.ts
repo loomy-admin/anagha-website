@@ -9,10 +9,11 @@ import {
   renderInvoicePdf,
 } from '../lib/salesInvoice.js';
 import { loadInvoiceRenderContext } from '../lib/erpInvoice.js';
+import { PLACED_ORDER_STATUSES } from '../lib/orderStatus.js';
 
 const router = Router();
 
-const PAID_STATUSES = ['paid', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'] as const;
+const INVOICE_STATUSES = [...PLACED_ORDER_STATUSES, 'cancelled'] as const;
 
 function billIdParam(req: Request) {
   const raw = req.params.id;
@@ -38,7 +39,7 @@ router.get('/:id', async (req: Request, res: Response) => {
     const rows = await db
       .select()
       .from(checkoutSessions)
-      .where(and(inArray(checkoutSessions.status, [...PAID_STATUSES]), idMatch))
+      .where(and(inArray(checkoutSessions.status, INVOICE_STATUSES), idMatch))
       .limit(1);
 
     const session = rows[0];

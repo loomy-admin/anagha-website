@@ -10,7 +10,8 @@ import { formatOrderDate, orderStatusLabel } from '@/lib/orderStatus';
 import { publishAccountWhatsAppContext } from '@/lib/whatsappHelp';
 
 const STATUS_CLASS: Record<string, string> = {
-  paid: 'text-amber-700',
+  pending_confirmation: 'text-amber-700',
+  paid: 'text-emerald-700',
   packed: 'text-blue-700',
   shipped: 'text-[#032C5E]',
   out_for_delivery: 'text-[#032C5E]',

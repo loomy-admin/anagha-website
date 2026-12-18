@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db/index.js';
 import { cachedCatalogItems, checkoutSessions, razorpayWebhookEvents } from '../db/schema.js';
@@ -19,6 +19,7 @@ import {
 import { sendOrderInvoice, sendOrderConfirmationEmail, sendOrderTrackingEmail, sendOrderCancelledEmail } from '../lib/mailer.js';
 import { quotePromotions, recordPromoRedemptions, type AppliedPromo } from '../lib/promotions.js';
 import { CANCEL_REASONS } from '../lib/cancelReasons.js';
+import { CONFIRMED, isPlacedOrderStatus, PENDING_CONFIRMATION, PLACED_ORDER_STATUSES } from '../lib/orderStatus.js';
 import {
   applyRefundWebhook,
   cancelPaidOrder,
@@ -29,10 +30,9 @@ import {
 
 const router = Router();
 
-const FULFILLMENT_STATUSES = ['paid', 'packed', 'shipped', 'out_for_delivery', 'delivered'] as const;
 function visibleOrderStatus() {
   return or(
-    inArray(checkoutSessions.status, [...FULFILLMENT_STATUSES]),
+    inArray(checkoutSessions.status, PLACED_ORDER_STATUSES),
     and(eq(checkoutSessions.status, 'cancelled'), isNotNull(checkoutSessions.cancelledAt)),
   );
 }
@@ -183,7 +183,7 @@ function asAddressObject(raw: unknown): Record<string, unknown> {
 function promoFromPayload(payload: unknown) {
   if (!payload || typeof payload !== 'object') return null;
   const promo = (payload as { promo?: unknown }).promo;
-  return promo && typeof promo === 'object' ? promo : null;
+  return promo && typeof promo === 'object' ? (promo as { discount?: unknown }) : null;
 }
 
 function paymentProviderFor(row: typeof checkoutSessions.$inferSelect): 'razorpay' | 'cod' {
@@ -204,6 +204,7 @@ function publicSession(row: typeof checkoutSessions.$inferSelect) {
   const itemsAmount = Number(row.itemsAmount ?? row.amount);
   const shippingAmount = Number(row.shippingAmount || 0);
   const orderId = orderIdFor(row);
+  const confirmedAt = (row.paymentPayload as { confirmed_at?: string } | null)?.confirmed_at;
   return {
     id: row.id,
     order_id: orderId,
@@ -230,6 +231,7 @@ function publicSession(row: typeof checkoutSessions.$inferSelect) {
     courier_name: row.courierName,
     tracking_number: row.trackingNumber,
     tracking_url: row.trackingUrl,
+    confirmed_at: confirmedAt ?? null,
     packed_at: row.packedAt,
     shipped_at: row.shippedAt,
     out_for_delivery_at: row.outForDeliveryAt,
@@ -296,7 +298,7 @@ async function finalizePaidSession(
   if (!session) {
     throw Object.assign(new Error('Checkout session not found'), { status: 404 });
   }
-  if (FULFILLMENT_STATUSES.includes(session.status as (typeof FULFILLMENT_STATUSES)[number])) {
+  if (isPlacedOrderStatus(session.status)) {
     return { session, newlyPaid: false };
   }
   if (isPaidCancelled(session)) {
@@ -321,12 +323,15 @@ async function finalizePaidSession(
       checkoutSessionId: session.id,
       paymentRef,
       paidAmount: Number(session.itemsAmount || session.amount),
+      discountAmount: Number(promoFromPayload(session.paymentPayload)?.discount ?? 0),
+      paymentMethod: paymentProviderFor(session),
       customer: {
         name: session.customerName,
         mobile: session.customerMobile,
         email: session.customerEmail || undefined,
       },
     });
+    if (!complete?.bill?.id) throw new Error('ERP checkout returned no sale bill');
   } catch (err) {
     completeError = err instanceof Error ? err.message : 'ERP complete failed';
     console.error('[checkout] ERP complete failed after payment', session.id, paymentRef, err);
@@ -343,11 +348,11 @@ async function finalizePaidSession(
   const cartItems = Array.isArray(prevPayload.items) ? prevPayload.items : [];
   const itemNames = namesFromLines(billItems.length ? billItems : cartItems);
 
-  // Only one of confirm-handler / webhook should transition to paid (and email once).
+  // Only one of the checkout handler and webhook should place the order and send the invoice.
   const [updated] = await db
     .update(checkoutSessions)
     .set({
-      status: 'paid',
+      status: PENDING_CONFIRMATION,
       razorpayPaymentId: paymentRef,
       erpBillId: complete?.bill?.id || null,
       erpBillNumber: complete?.bill?.bill_number || null,
@@ -362,7 +367,11 @@ async function finalizePaidSession(
       updatedAt: new Date(),
     })
     .where(
-      and(eq(checkoutSessions.id, session.id), inArray(checkoutSessions.status, [...PAYABLE_STATUSES])),
+      and(
+        eq(checkoutSessions.id, session.id),
+        inArray(checkoutSessions.status, PAYABLE_STATUSES),
+        isNull(checkoutSessions.cancelledAt),
+      ),
     )
     .returning();
 
@@ -520,7 +529,7 @@ router.post('/session', requireCustomer, async (req: Request, res: Response) => 
       if (paymentMethod === 'cod') {
         const codRef = `COD-${sessionId.slice(0, 8).toUpperCase()}`;
         const { session: updated, newlyPaid } = await finalizePaidSession(sessionId, codRef);
-        if (newlyPaid) queuePaidEmails(updated);
+        if (newlyPaid) queueOrderInvoice(updated);
         return res.json({
           data: {
             session: await withDeliveryEta(updated),
@@ -637,7 +646,7 @@ router.get('/my-orders/:id', requireCustomer, async (req: Request, res: Response
   }
 });
 
-/** POST /api/checkout/my-orders/:id/cancel — customer cancel while Confirmed */
+/** POST /api/checkout/my-orders/:id/cancel — cancel before packing */
 router.post('/my-orders/:id/cancel', requireCustomer, async (req: Request, res: Response) => {
   try {
     const customer = req.customer!;
@@ -680,22 +689,19 @@ router.post('/session/:id/cancel', async (req: Request, res: Response) => {
       .limit(1);
     const session = rows[0];
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    if (
-      session.status === 'paid' ||
-      FULFILLMENT_STATUSES.includes(session.status as (typeof FULFILLMENT_STATUSES)[number]) ||
-      isPaidCancelled(session)
-    ) {
-      return res.status(409).json({ error: 'Paid session cannot be cancelled' });
+    if (isPlacedOrderStatus(session.status) || isPaidCancelled(session)) {
+      return res.status(409).json({ error: 'Use order cancellation for a placed order' });
     }
 
-    await releaseOnErp(session.id).catch(() => undefined);
-    await markTagsReleased(parseTagNumbers(session.tagNumber)).catch(() => undefined);
     const [updated] = await db
       .update(checkoutSessions)
       .set({ status: 'cancelled', updatedAt: new Date() })
-      .where(eq(checkoutSessions.id, session.id))
+      .where(and(eq(checkoutSessions.id, session.id), eq(checkoutSessions.status, session.status)))
       .returning();
 
+    if (!updated) return res.status(409).json({ error: 'Checkout status changed. Refresh the order and try again.' });
+    await releaseOnErp(session.id).catch(() => undefined);
+    await markTagsReleased(parseTagNumbers(session.tagNumber)).catch(() => undefined);
     res.json({ data: publicSession(updated) });
   } catch (err) {
     handle(err, res);
@@ -721,10 +727,10 @@ router.post('/session/:id/confirm-razorpay', async (req: Request, res: Response)
       .limit(1);
     const session = rows[0];
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    if (session.status === 'paid' || isPaidCancelled(session)) {
-      if (isPaidCancelled(session)) {
-        return res.status(409).json({ error: 'This order was cancelled' });
-      }
+    if (isPaidCancelled(session)) {
+      return res.status(409).json({ error: 'This order was cancelled' });
+    }
+    if (isPlacedOrderStatus(session.status)) {
       return res.json({ data: await withDeliveryEta(session) });
     }
 
@@ -769,7 +775,7 @@ router.post('/session/:id/confirm-razorpay', async (req: Request, res: Response)
 
     const { session: updated, newlyPaid } = await finalizePaidSession(session.id, paymentId);
 
-    if (newlyPaid) queuePaidEmails(updated);
+    if (newlyPaid) queueOrderInvoice(updated);
 
     res.json({ data: await withDeliveryEta(updated) });
   } catch (err) {
@@ -911,7 +917,7 @@ export async function razorpayWebhookHandler(req: Request, res: Response) {
       return res.status(200).json({ ok: true, ignored: 'session not found' });
     }
 
-    if (FULFILLMENT_STATUSES.includes(session.status as (typeof FULFILLMENT_STATUSES)[number])) {
+    if (isPlacedOrderStatus(session.status)) {
       return res.status(200).json({ ok: true, already: session.status, session_id: session.id });
     }
     if (isPaidCancelled(session)) {
@@ -922,7 +928,7 @@ export async function razorpayWebhookHandler(req: Request, res: Response) {
     const { session: updated, newlyPaid } = await finalizePaidSession(session.id, ref);
     if (newlyPaid) {
       console.log('[razorpay-webhook] finalized paid session', updated.id, 'via', event);
-      queuePaidEmails(updated);
+      queueOrderInvoice(updated);
     }
 
     return res.status(200).json({ ok: true, session_id: updated.id, newly_paid: newlyPaid });
@@ -949,7 +955,7 @@ router.get('/session/:id/payment', async (req: Request, res: Response) => {
       .limit(1);
     const session = rows[0];
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    if (session.status === 'paid') {
+    if (isPlacedOrderStatus(session.status)) {
       return res.json({ data: { session: await withDeliveryEta(session), payment: null } });
     }
     if (session.status !== 'pending' && session.status !== 'payment_initiated') {
@@ -965,14 +971,6 @@ router.get('/session/:id/payment', async (req: Request, res: Response) => {
   }
 });
 
-const STATUS_RANK: Record<string, number> = {
-  paid: 0,
-  packed: 1,
-  shipped: 2,
-  out_for_delivery: 3,
-  delivered: 4,
-};
-
 function itemsFromSession(session: typeof checkoutSessions.$inferSelect) {
   const payload = session.paymentPayload && typeof session.paymentPayload === 'object'
     ? (session.paymentPayload as Record<string, unknown>)
@@ -980,18 +978,10 @@ function itemsFromSession(session: typeof checkoutSessions.$inferSelect) {
   return Array.isArray(payload.items) ? payload.items : [];
 }
 
-function queuePaidEmails(session: typeof checkoutSessions.$inferSelect | undefined) {
-  if (!session?.customerEmail) {
-    console.warn('[checkout] skip paid emails — no customer email', session?.id);
-    return;
-  }
-  const items = itemsFromSession(session);
-  console.log('[checkout] sending invoice + confirmation to', session.customerEmail, 'order', session.id);
-  sendOrderInvoice(session, items)
-    .then(() => sendOrderConfirmationEmail(session, items))
-    .catch((err) => {
-      console.error('[checkout] paid emails failed', err);
-    });
+function queueOrderInvoice(session: typeof checkoutSessions.$inferSelect) {
+  void sendOrderInvoice(session, itemsFromSession(session)).catch((err) => {
+    console.error('[checkout] invoice email failed', err);
+  });
 }
 
 function queueCancelledEmail(session: typeof checkoutSessions.$inferSelect | undefined) {
@@ -1015,7 +1005,7 @@ function queueTrackingEmail(session: typeof checkoutSessions.$inferSelect | unde
   });
 }
 
-/** GET /api/checkout/admin/orders — paid + fulfillment queue */
+/** GET /api/checkout/admin/orders — orders awaiting confirmation and fulfillment */
 router.get('/admin/orders', requireAdmin, async (_req: Request, res: Response) => {
   try {
     const rows = await db
@@ -1056,7 +1046,7 @@ router.post('/admin/orders/:id/refund', requireAdmin, async (req: Request, res: 
   }
 });
 
-/** PATCH /api/checkout/admin/orders/:id — pack / ship / deliver + tracking */
+/** PATCH /api/checkout/admin/orders/:id — confirm / pack / ship / deliver + tracking */
 router.patch('/admin/orders/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     const rows = await db
@@ -1066,16 +1056,23 @@ router.patch('/admin/orders/:id', requireAdmin, async (req: Request, res: Respon
       .limit(1);
     const session = rows[0];
     if (!session) return res.status(404).json({ error: 'Order not found' });
-    if (!FULFILLMENT_STATUSES.includes(session.status as (typeof FULFILLMENT_STATUSES)[number])) {
+    if (!isPlacedOrderStatus(session.status)) {
       return res.status(409).json({ error: `Order cannot be fulfilled from status ${session.status}` });
     }
 
     const nextStatus = String(req.body.status || session.status).trim();
-    if (!FULFILLMENT_STATUSES.includes(nextStatus as (typeof FULFILLMENT_STATUSES)[number])) {
+    if (!isPlacedOrderStatus(nextStatus)) {
       return res.status(400).json({ error: 'Invalid fulfillment status' });
     }
-    if ((STATUS_RANK[nextStatus] ?? -1) < (STATUS_RANK[session.status] ?? 0)) {
+    const currentRank = PLACED_ORDER_STATUSES.indexOf(session.status);
+    const nextRank = PLACED_ORDER_STATUSES.indexOf(nextStatus);
+    if (nextRank < currentRank) {
       return res.status(400).json({ error: 'Cannot move an order backward' });
+    }
+    const awaitingConfirmation = session.status === PENDING_CONFIRMATION;
+    const confirming = awaitingConfirmation && nextStatus === CONFIRMED;
+    if (awaitingConfirmation && nextStatus !== PENDING_CONFIRMATION && !confirming) {
+      return res.status(400).json({ error: 'Confirm the order before moving it to fulfillment' });
     }
 
     const courierName =
@@ -1099,22 +1096,35 @@ router.patch('/admin/orders/:id', requireAdmin, async (req: Request, res: Respon
         courierName,
         trackingNumber,
         trackingUrl,
-        packedAt: (STATUS_RANK[nextStatus] ?? 0) >= 1 ? session.packedAt || now : session.packedAt,
-        shippedAt: (STATUS_RANK[nextStatus] ?? 0) >= 2 ? session.shippedAt || now : session.shippedAt,
+        ...(confirming ? {
+          paymentPayload: {
+            ...(session.paymentPayload as Record<string, unknown>),
+            confirmed_at: now.toISOString(),
+          },
+        } : {}),
+        packedAt: nextRank >= PLACED_ORDER_STATUSES.indexOf('packed') ? session.packedAt || now : session.packedAt,
+        shippedAt: nextRank >= PLACED_ORDER_STATUSES.indexOf('shipped') ? session.shippedAt || now : session.shippedAt,
         outForDeliveryAt:
-          (STATUS_RANK[nextStatus] ?? 0) >= 3 ? session.outForDeliveryAt || now : session.outForDeliveryAt,
-        deliveredAt: (STATUS_RANK[nextStatus] ?? 0) >= 4 ? session.deliveredAt || now : session.deliveredAt,
+          nextRank >= PLACED_ORDER_STATUSES.indexOf('out_for_delivery') ? session.outForDeliveryAt || now : session.outForDeliveryAt,
+        deliveredAt: nextRank >= PLACED_ORDER_STATUSES.indexOf('delivered') ? session.deliveredAt || now : session.deliveredAt,
         updatedAt: now,
       })
-      .where(eq(checkoutSessions.id, session.id))
+      .where(and(eq(checkoutSessions.id, session.id), eq(checkoutSessions.status, session.status)))
       .returning();
 
+    if (!updated) return res.status(409).json({ error: 'Order status changed. Refresh the order and try again.' });
     const statusChanged = nextStatus !== session.status;
     const trackingChanged =
       courierName !== session.courierName ||
       trackingNumber !== session.trackingNumber ||
       trackingUrl !== session.trackingUrl;
-    if (statusChanged || trackingChanged) queueTrackingEmail(updated);
+    if (confirming) {
+      void sendOrderConfirmationEmail(updated, itemsFromSession(updated)).catch((err) => {
+        console.error('[checkout] confirmation email failed', err);
+      });
+    } else if (nextRank >= PLACED_ORDER_STATUSES.indexOf('packed') && (statusChanged || trackingChanged)) {
+      queueTrackingEmail(updated);
+    }
 
     res.json({ data: await withDeliveryEta(updated) });
   } catch (err) {

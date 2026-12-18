@@ -14,6 +14,7 @@ import { formatDisplayPrice } from '@/lib/erpCatalog';
 import { clearAppliedPromo } from '@/lib/promotions';
 import BillFrame from '@/components/BillFrame';
 import { formatOrderAddressLines } from '@/lib/orderAddress';
+import { isPlacedOrderStatus, orderStatusLabel, PENDING_CONFIRMATION } from '@/lib/orderStatus';
 
 function clearPurchased(session: CheckoutSession) {
   const tags = session.tag_numbers?.length
@@ -25,15 +26,6 @@ function clearPurchased(session: CheckoutSession) {
   clearAppliedPromo();
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  paid: 'Confirmed',
-  packed: 'Packed',
-  shipped: 'Dispatched',
-  out_for_delivery: 'Out for Delivery',
-  delivered: 'Delivered',
-  cancelled: 'Cancelled',
-};
-
 export default function CheckoutThanks() {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get('session') || '';
@@ -43,11 +35,7 @@ export default function CheckoutThanks() {
   const [phase, setPhase] = useState<'working' | 'done' | 'error'>('working');
 
   useEffect(() => {
-    if (!sessionId) {
-      setError('Missing checkout session.');
-      setPhase('error');
-      return;
-    }
+    if (!sessionId) return;
 
     let cancelled = false;
 
@@ -56,7 +44,7 @@ export default function CheckoutThanks() {
         const current = await fetchCheckoutSession(sessionId);
         if (cancelled) return;
 
-        if (current.status === 'paid') {
+        if (isPlacedOrderStatus(current.status)) {
           setSession(current);
           clearPurchased(current);
           setPhase('done');
@@ -89,7 +77,7 @@ export default function CheckoutThanks() {
     };
   }, [sessionId]);
 
-  if (phase === 'working') {
+  if (sessionId && phase === 'working') {
     return (
       <div className="max-w-xl mx-auto px-4 py-20 text-center">
         <div className="flex justify-center mb-4" aria-busy="true" aria-label="Loading">
@@ -100,11 +88,11 @@ export default function CheckoutThanks() {
     );
   }
 
-  if (phase === 'error') {
+  if (!sessionId || phase === 'error') {
     return (
       <div className="max-w-xl mx-auto px-4 py-20 text-center">
         <h1 className="font-domine text-2xl text-[#032C5E] mb-3">Payment not completed</h1>
-        <p className="text-sm text-red-600 mb-8">{error}</p>
+        <p className="text-sm text-red-600 mb-8">{sessionId ? error : 'Missing checkout session.'}</p>
         <Link
           href="/jewellery"
           className="inline-flex bg-[#032C5E] text-white text-xs font-bold uppercase tracking-widest px-8 py-3 rounded-full"
@@ -121,15 +109,18 @@ export default function CheckoutThanks() {
   const deliveryLines = session ? formatOrderAddressLines(session.shipping_address) : [];
 
   const isCod = session?.payment_provider === 'cod';
+  const awaitingConfirmation = session?.status === PENDING_CONFIRMATION;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-16 text-center">
       <p className="text-[11px] uppercase tracking-widest text-emerald-600 mb-3">
-        {isCod ? 'Order confirmed · Cash on Delivery' : 'Payment successful'}
+        {isCod ? 'Order placed · Cash on Delivery' : 'Payment successful'}
       </p>
       <h1 className="font-domine text-3xl text-[#032C5E] font-bold mb-4">Thank you</h1>
       <p className="text-sm text-gray-600 mb-2">
-        Your order is placed. We will deliver it to your address.
+        {awaitingConfirmation
+          ? 'We received your order. It is waiting for confirmation from our team.'
+          : 'Your order is placed. We will deliver it to your address.'}
       </p>
       {orderId ? (
         <p className="text-sm text-[#032C5E] font-semibold mb-2">
@@ -138,7 +129,7 @@ export default function CheckoutThanks() {
       ) : null}
       {session?.status ? (
         <p className="text-[11px] uppercase tracking-widest text-gray-500 font-bold mb-6">
-          {STATUS_LABEL[session.status] || session.status}
+          {orderStatusLabel(session.status)}
         </p>
       ) : null}
 

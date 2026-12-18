@@ -52,6 +52,7 @@ export type CheckoutSession = {
   shipped_at?: string | null;
   out_for_delivery_at?: string | null;
   delivered_at?: string | null;
+  confirmed_at?: string | null;
   cancelled_at?: string | null;
   cancel_reason_code?: string | null;
   cancel_reason?: string | null;
@@ -225,7 +226,7 @@ export function clearCartItem() {
 export async function createCheckoutSession(input: {
   tag_number?: string;
   tag_numbers?: string[];
-  shippingAddress?: any;
+  shippingAddress?: unknown;
   shipping_method_id?: string;
   coupon_code?: string;
   offer_id?: string;
@@ -243,7 +244,7 @@ export async function createCheckoutSession(input: {
     .map((t) => String(t || '').trim().toUpperCase())
     .filter(Boolean);
 
-  const payload: any = tags.length === 1 ? { tag_number: tags[0] } : { tag_numbers: tags };
+  const payload: typeof input = tags.length === 1 ? { tag_number: tags[0] } : { tag_numbers: tags };
   if (input.shippingAddress) {
     payload.shippingAddress = input.shippingAddress;
   }

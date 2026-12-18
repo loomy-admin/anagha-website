@@ -16,7 +16,9 @@ import { CANCEL_REASONS, type CancelReasonCode } from '@/lib/cancelReasons';
 import { fetchCatalogItem, formatDisplayPrice } from '@/lib/erpCatalog';
 import { formatOrderAddressLines } from '@/lib/orderAddress';
 import {
+  CONFIRMED,
   ORDER_TRACK_STEPS,
+  PENDING_CONFIRMATION,
   formatOrderDate,
   formatOrderDay,
   orderStatusLabel,
@@ -27,7 +29,8 @@ import BillFrame from '@/components/BillFrame';
 import { publishAccountWhatsAppContext } from '@/lib/whatsappHelp';
 
 function stepTime(order: CheckoutSession, status: string) {
-  if (status === 'paid') return order.created_at;
+  if (status === PENDING_CONFIRMATION) return order.created_at;
+  if (status === CONFIRMED) return order.confirmed_at || order.created_at;
   if (status === 'packed') return order.packed_at;
   if (status === 'shipped') return order.shipped_at;
   if (status === 'out_for_delivery') return order.out_for_delivery_at;
@@ -41,11 +44,8 @@ function headline(order: CheckoutSession) {
     const day = formatOrderDay(order.delivered_at);
     return day ? `Delivered on ${day}` : 'Delivered';
   }
-  if (status === 'out_for_delivery') return 'Out for delivery';
-  if (status === 'shipped') return 'Dispatched';
-  if (status === 'packed') return 'Packed';
   if (status === 'cancelled') return 'Order cancelled';
-  return 'Order confirmed';
+  return orderStatusLabel(status);
 }
 
 export default function AccountOrderDetail({ orderId }: { orderId: string }) {
@@ -296,8 +296,8 @@ export default function AccountOrderDetail({ orderId }: { orderId: string }) {
             <section className="bg-white border border-gray-100 rounded-xl p-5">
               <p className="text-sm text-gray-600 mb-3">
                 {isCod
-                  ? 'You can cancel this Cash on Delivery order while it is confirmed.'
-                  : 'You can cancel this order while it is confirmed. The full amount, including shipping, is refunded to the original payment method.'}
+                  ? 'You can cancel this Cash on Delivery order before packing.'
+                  : 'You can cancel this order before packing. The full amount, including shipping, is refunded to the original payment method.'}
               </p>
               <button
                 type="button"

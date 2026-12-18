@@ -1,10 +1,11 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { checkoutSessions } from '../db/schema.js';
 import { cancelReasonLabel, parseCancelReason } from './cancelReasons.js';
 import { cancelOnErp } from './erpWebstore.js';
 import { markTagsRestocked } from './websiteInventory.js';
 import { reversePromoRedemptions } from './promotions.js';
+import { CONFIRMED, PENDING_CONFIRMATION } from './orderStatus.js';
 import {
   fetchRazorpayPayment,
   fetchRazorpayRefund,
@@ -13,16 +14,8 @@ import {
   refundRazorpayPayment,
 } from './razorpay.js';
 
-export const CUSTOMER_CANCEL_STATUSES = ['paid'] as const;
-export const ADMIN_CANCEL_STATUSES = ['paid', 'packed'] as const;
-export const PAID_ORDER_STATUSES = [
-  'paid',
-  'packed',
-  'shipped',
-  'out_for_delivery',
-  'delivered',
-  'cancelled',
-] as const;
+const CUSTOMER_CANCEL_STATUSES = [PENDING_CONFIRMATION, CONFIRMED] as const;
+const ADMIN_CANCEL_STATUSES = [...CUSTOMER_CANCEL_STATUSES, 'packed'] as const;
 
 type SessionRow = typeof checkoutSessions.$inferSelect;
 
@@ -299,7 +292,7 @@ export async function cancelPaidOrder(input: {
   if (!(allowed as readonly string[]).includes(session.status)) {
     throw httpError(
       input.actor === 'customer'
-        ? 'This order can be cancelled only while it is confirmed. Contact us if it is already being packed.'
+        ? 'This order can be cancelled before packing. Contact us if it is already being packed.'
         : 'This order can be cancelled only before it is dispatched.',
       409,
     );
@@ -328,7 +321,7 @@ export async function cancelPaidOrder(input: {
     .where(
       and(
         eq(checkoutSessions.id, session.id),
-        inArray(checkoutSessions.status, [...allowed]),
+        eq(checkoutSessions.status, previousStatus),
         isNull(checkoutSessions.cancelledAt),
       ),
     )
@@ -441,7 +434,7 @@ export function publicCancelFields(session: SessionRow) {
     refund_status: session.refundStatus,
     refund_amount: session.refundAmount != null ? Number(session.refundAmount) : null,
     refunded_at: session.refundedAt,
-    can_cancel_customer: session.status === 'paid',
-    can_cancel_admin: session.status === 'paid' || session.status === 'packed',
+    can_cancel_customer: CUSTOMER_CANCEL_STATUSES.some((status) => status === session.status),
+    can_cancel_admin: ADMIN_CANCEL_STATUSES.some((status) => status === session.status),
   };
 }

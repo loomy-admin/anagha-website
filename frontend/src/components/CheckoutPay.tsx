@@ -11,6 +11,7 @@ import {
   type CheckoutPayment,
   type CheckoutSession,
 } from '@/lib/checkout';
+import { isPlacedOrderStatus } from '@/lib/orderStatus';
 
 function clearPurchased(session: CheckoutSession) {
   const tags = session.tag_numbers?.length
@@ -65,7 +66,7 @@ export default function CheckoutPay() {
         const { session: current, payment } = await fetchCheckoutPayment(sessionId);
         if (cancelled) return;
 
-        if (current.status === 'paid') {
+        if (isPlacedOrderStatus(current.status)) {
           clearPurchased(current);
           router.replace(`/checkout/thanks?session=${encodeURIComponent(current.id)}`);
           return;

@@ -55,6 +55,7 @@ export type PromoQuote = {
 };
 
 const STORAGE_KEY = 'anagha_applied_promo_v1';
+const PENDING_STORAGE_KEY = 'anagha_pending_promo_v1';
 
 export type AppliedPromoChoice = {
   coupon_code?: string;
@@ -64,14 +65,30 @@ export type AppliedPromoChoice = {
   skip_coupon?: boolean;
 };
 
-export function loadAppliedPromo(): AppliedPromoChoice {
-  if (typeof window === 'undefined') return {};
+function readPromoChoice(key: string): AppliedPromoChoice | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AppliedPromoChoice) : {};
+    const raw = sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as AppliedPromoChoice) : null;
   } catch {
-    return {};
+    return null;
   }
+}
+
+export function loadAppliedPromo(): AppliedPromoChoice {
+  return readPromoChoice(STORAGE_KEY) ?? {};
+}
+
+export function loadPendingPromo() {
+  return readPromoChoice(PENDING_STORAGE_KEY);
+}
+
+export function savePendingPromo(choice: AppliedPromoChoice) {
+  sessionStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(choice));
+}
+
+export function clearPendingPromo() {
+  sessionStorage.removeItem(PENDING_STORAGE_KEY);
 }
 
 export function saveAppliedPromo(choice: AppliedPromoChoice) {
@@ -86,10 +103,11 @@ export function clearAppliedPromo() {
 
 export function promoBenefit(promo: Promotion) {
   if (promo.offer_type === 'buy_x_get_y') {
-    const getOff = promo.get_discount && promo.get_discount < 100 ? ` at ${promo.get_discount}% off` : '';
+    const discount = promo.get_discount ?? (promo.discount_value || 100);
+    const getOff = discount < 100 ? ` at ${discount}% off` : ' free';
     return `Buy ${promo.buy_qty || 0} Get ${promo.get_qty || 0}${getOff}`;
   }
-  return promo.discount_type === 'percent' ? `${promo.discount_value}%` : `₹${promo.discount_value} off`;
+  return promo.discount_type === 'percent' ? `${promo.discount_value}% off` : `₹${promo.discount_value} off`;
 }
 
 export function promoLabel(promo: Promotion) {
@@ -103,8 +121,8 @@ export function promoLabel(promo: Promotion) {
   return `${value} · ${scope}`;
 }
 
-export async function fetchPublicPromotions() {
-  const res = await fetch('/api/site/promotions', { cache: 'no-store' });
+export async function fetchPublicPromotions(url = '/api/site/promotions') {
+  const res = await fetch(url, { cache: 'no-store' });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || 'Could not load offers');
   return body.data as { promotions: Promotion[]; settings: PromoSettings };

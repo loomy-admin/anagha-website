@@ -66,12 +66,16 @@ export function completeOnErp(input: {
   checkoutSessionId: string;
   paymentRef: string;
   paidAmount: number;
+  discountAmount: number;
+  paymentMethod: 'razorpay' | 'cod';
   customer: { name: string; mobile: string; email?: string };
 }) {
   return erpWebstore('/complete', {
     checkout_session_id: input.checkoutSessionId,
     payment_ref: input.paymentRef,
     paid_amount: input.paidAmount,
+    discount_amount: input.discountAmount,
+    payment_method: input.paymentMethod,
     customer: input.customer,
   });
 }
