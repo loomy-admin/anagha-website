@@ -2,6 +2,7 @@ import Header from '@/components/Header';
 import Hero from '@/components/Hero';
 import Categories from '@/components/Categories';
 import Offers from '@/components/Offers';
+import PromotionBanner from '@/components/PromotionBanner';
 import LatestCollections from '@/components/LatestCollections';
 import CuratedStyles from '@/components/CuratedStyles';
 import DesignLed from '@/components/DesignLed';
@@ -10,6 +11,9 @@ import AboutCompany from '@/components/AboutCompany';
 import PromiseSection from '@/components/Promise';
 import Footer from '@/components/Footer';
 import { cmsSrc } from '@/lib/cmsAsset';
+import { fetchPublicPromotions } from '@/lib/promotions';
+
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || process.env.BACKEND_URL || 'http://localhost:4001').replace(/\/+$/, '');
 
 const EMPTY_LANDING = {
   hero: null,
@@ -20,7 +24,6 @@ const EMPTY_LANDING = {
 };
 
 async function getMeta() {
-  const API_URL = process.env.NEXT_PUBLIC_API_URL || process.env.BACKEND_URL || 'http://localhost:4001';
   try {
     const res = await fetch(`${API_URL}/api/site/landing/content`, {
       cache: 'no-store',
@@ -35,12 +38,21 @@ async function getMeta() {
 import { Suspense } from 'react';
 
 async function LandingContent() {
-  const meta = await getMeta();
+  const [meta, promoData] = await Promise.all([
+    getMeta(),
+    fetchPublicPromotions(`${API_URL}/api/site/promotions`).catch(() => null),
+  ]);
   const visibility = meta.landing_visibility || {};
+  const promotions = promoData?.promotions ?? [];
 
   return (
     <>
-      {!visibility.hideHero && <Hero meta={meta.hero} />}
+      {promotions.length || !visibility.hideHero ? (
+        <div>
+          <PromotionBanner promotions={promotions} />
+          {!visibility.hideHero && <Hero meta={meta.hero} />}
+        </div>
+      ) : null}
       
       {!visibility.hideCategories && (
         <Categories

@@ -25,6 +25,8 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
+COPY fonts ./fonts
+COPY assets ./assets
 RUN mkdir -p /app/uploads && chown -R appuser:nodejs /app
 
 USER appuser

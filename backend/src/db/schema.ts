@@ -8,6 +8,7 @@ import {
   uuid,
   real,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 /** Key/value CMS blobs (hero, header, offers, plans, etc.) */
@@ -97,7 +98,18 @@ export const checkoutSessions = pgTable('checkout_sessions', {
   trackingUrl: text('tracking_url'),
   packedAt: timestamp('packed_at', { withTimezone: true }),
   shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  outForDeliveryAt: timestamp('out_for_delivery_at', { withTimezone: true }),
   deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReasonCode: text('cancel_reason_code'),
+  cancelReasonText: text('cancel_reason_text'),
+  cancelledBy: text('cancelled_by'),
+  refundStatus: text('refund_status'),
+  refundAmount: text('refund_amount'),
+  razorpayRefundId: text('razorpay_refund_id'),
+  refundIdempotencyKey: text('refund_idempotency_key'),
+  refundError: text('refund_error'),
+  refundedAt: timestamp('refunded_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
@@ -133,3 +145,61 @@ export const cachedCatalogItems = pgTable('cached_catalog_items', {
   index('article_date_idx').on(t.articleSlug, t.erpCreatedAt),
   index('catalog_status_idx').on(t.status),
 ]);
+
+/** Admin offers (automatic) and coupons (codes). */
+export const promotions = pgTable('promotions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  kind: text('kind').notNull(), // offer | coupon
+  name: text('name').notNull(),
+  code: text('code'),
+  applyMode: text('apply_mode').notNull().default('automatic'), // automatic | manual
+  offerType: text('offer_type').notNull().default('discount'), // discount | buy_x_get_y
+  discountType: text('discount_type').notNull().default('percent'), // percent | flat
+  discountValue: real('discount_value').notNull().default(0),
+  buyQty: integer('buy_qty'),
+  getQty: integer('get_qty'),
+  getDiscount: real('get_discount'),
+  scope: text('scope').notNull().default('all'), // all | categories | items
+  scopeValues: jsonb('scope_values').$type<string[]>().default([]),
+  minOrder: real('min_order'),
+  maxDiscount: real('max_discount'),
+  startsAt: timestamp('starts_at', { withTimezone: true }),
+  endsAt: timestamp('ends_at', { withTimezone: true }),
+  active: boolean('active').notNull().default(true),
+  usageLimit: integer('usage_limit'),
+  perCustomerLimit: integer('per_customer_limit'),
+  usedCount: integer('used_count').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+}, (t) => [
+  uniqueIndex('promotions_code_idx').on(t.code),
+  index('promotions_kind_idx').on(t.kind),
+]);
+
+export const promoRedemptions = pgTable('promo_redemptions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  promotionId: uuid('promotion_id').notNull(),
+  customerId: uuid('customer_id'),
+  sessionId: uuid('session_id').notNull(),
+  amount: real('amount').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+}, (t) => [
+  uniqueIndex('promo_redemptions_session_promo_idx').on(t.sessionId, t.promotionId),
+  index('promo_redemptions_promo_idx').on(t.promotionId),
+  index('promo_redemptions_customer_idx').on(t.customerId),
+]);
+
+/** Razorpay webhook event ids already handled (refund + payment dedup). */
+export const razorpayWebhookEvents = pgTable('razorpay_webhook_events', {
+  id: text('id').primaryKey(),
+  event: text('event').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});

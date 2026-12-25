@@ -628,7 +628,7 @@ export default function JewelleryListing({ category, audience, article, search, 
 
   return (
     <main className="w-full bg-[#f9f9f9] min-h-screen font-sans pb-28 lg:pb-20">
-      <div className="max-w-[1400px] mx-auto px-4 md:px-8 mt-6">
+      <div className="max-w-[1480px] mx-auto px-4 md:px-8 mt-6">
         {searchTerm ? (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
             <div className="flex items-center gap-2">
@@ -649,9 +649,9 @@ export default function JewelleryListing({ category, audience, article, search, 
           </div>
         ) : null}
 
-        <div className="flex flex-col lg:flex-row gap-8 items-start">
+        <div className="flex flex-col lg:flex-row gap-6 xl:gap-8 items-start">
           {/* Desktop sidebar */}
-          <aside className="hidden lg:flex lg:flex-col w-[280px] shrink-0 bg-white shadow-sm border border-gray-100 sticky top-24 h-[calc(100vh-120px)] overflow-hidden rounded-lg">
+          <aside className="hidden lg:flex lg:flex-col w-[256px] shrink-0 bg-white shadow-sm border border-gray-100 sticky top-24 h-[calc(100vh-120px)] overflow-hidden rounded-lg">
             <div className="bg-[#032C5E] text-white px-4 py-3 font-medium tracking-wide shrink-0 z-10 flex items-center justify-between">
               <span>FILTERS</span>
               {activeCount > 0 ? (
@@ -760,7 +760,7 @@ export default function JewelleryListing({ category, audience, article, search, 
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5 lg:gap-6">
                   {items.map((product) => (
                     <ProductCard key={product.id || product.tag_number} product={product} />
                   ))}

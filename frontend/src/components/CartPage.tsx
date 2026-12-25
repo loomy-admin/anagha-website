@@ -11,12 +11,15 @@ import {
 } from '@/lib/checkout';
 import { addToWishlist } from '@/lib/wishlist';
 import { checkCatalogAvailability, formatDisplayPrice } from '@/lib/erpCatalog';
+import PromoPanel from '@/components/PromoPanel';
+import { type PromoQuote } from '@/lib/promotions';
 
 export default function CartPage() {
   const router = useRouter();
   const [items, setItems] = useState<CheckoutCartItem[]>([]);
   const [ready, setReady] = useState(false);
   const [soldTags, setSoldTags] = useState<Set<string>>(new Set());
+  const [quote, setQuote] = useState<PromoQuote | null>(null);
   const tagKey = items.map((item) => item.tag_number).join('|');
 
   useEffect(() => {
@@ -49,7 +52,7 @@ export default function CartPage() {
     };
   }, []);
 
-  const total = useMemo(
+  const cartSubtotal = useMemo(
     () =>
       items.reduce((sum, item) => {
         if (soldTags.has(item.tag_number)) return sum;
@@ -58,6 +61,9 @@ export default function CartPage() {
       }, 0),
     [items, soldTags],
   );
+  const subtotal = quote ? quote.items_subtotal : cartSubtotal;
+  const total = quote ? quote.items_amount : cartSubtotal;
+  const availableTags = items.filter((item) => !soldTags.has(item.tag_number)).map((item) => item.tag_number);
 
   if (!ready) {
     return (
@@ -160,13 +166,24 @@ export default function CartPage() {
           ))}
         </div>
 
-        <aside className="lg:col-span-2">
-          <div className="border border-gray-100 rounded-xl p-5 bg-[#fafafa] sticky top-24">
+        <aside className="lg:col-span-2 space-y-4">
+          <PromoPanel tags={availableTags} onQuote={setQuote} />
+          <div className="border border-gray-100 rounded-xl p-5 bg-[#fafafa]">
             <p className="text-[11px] uppercase tracking-widest text-gray-400 mb-4">Summary</p>
             <div className="flex justify-between text-sm mb-2">
               <span className="text-gray-500">Items</span>
               <span className="font-medium">{items.length - soldTags.size}</span>
             </div>
+            <div className="flex justify-between text-sm mb-2">
+              <span className="text-gray-500">Subtotal</span>
+              <span className="font-medium">{formatDisplayPrice(subtotal)}</span>
+            </div>
+            {quote?.discount ? (
+              <div className="flex justify-between text-sm mb-2 text-[#032C5E]">
+                <span>Discount</span>
+                <span className="font-medium">-{formatDisplayPrice(quote.discount)}</span>
+              </div>
+            ) : null}
             <div className="flex justify-between text-base font-bold text-[#222] border-t border-gray-200 pt-3 mt-3 mb-6">
               <span>Total</span>
               <span>{formatDisplayPrice(total)}</span>

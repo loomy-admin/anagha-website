@@ -9,50 +9,48 @@ export default function AdminHome() {
     {
       title: 'Landing Page',
       desc: 'Customize the main homepage content, hero banners, curated styles, and testimonials.',
-      img: '/images/admin/landing_thumb.png',
       link: '/upload/landing',
       color: 'from-pink-500 to-rose-500'
     },
     {
       title: 'Jewellery Page',
       desc: 'Jewellery catalog from ERP. Hide pieces, add website photos and descriptions.',
-      img: '/images/admin/jewellery_thumb.png',
       link: '/upload/jewellery',
-      color: 'from-blue-500 to-indigo-600',
-      comingSoon: false
+      color: 'from-blue-500 to-indigo-600'
     },
     {
       title: 'Contact Info',
       desc: 'Update the global WhatsApp number and support email address used across the site.',
-      img: '/images/admin/landing_thumb.png', // Reusing an existing thumb for now
       link: '/upload/contact',
       color: 'from-orange-400 to-amber-500',
     },
     {
       title: 'Search Suggestions',
       desc: 'Configure the default Trending categories and What\'s New items in the search bar.',
-      img: '/images/admin/landing_thumb.png',
       link: '/upload/search-suggestions',
       color: 'from-pink-500 to-rose-600',
     },
     {
       title: 'Orders',
       desc: 'View paid orders, pack and ship, and add courier tracking for customers.',
-      img: '/images/admin/landing_thumb.png',
       link: '/upload/orders',
       color: 'from-blue-500 to-indigo-600',
     },
     {
       title: 'Shipping methods',
       desc: 'Set delivery options and charges shown at checkout.',
-      img: '/images/admin/landing_thumb.png',
       link: '/upload/shipping',
       color: 'from-teal-500 to-emerald-600',
     },
     {
+      title: 'Offers & Coupons',
+      desc: 'Create automatic offers and coupon codes for all items, categories, or selected pieces.',
+      link: '/upload/promotions',
+      color: 'from-orange-500 to-rose-500',
+    },
+    {
       title: 'Legal Policies',
       desc: 'Edit the content for the Privacy Policy and Terms & Conditions pages.',
-      img: '/images/admin/landing_thumb.png',
       link: '/upload/policies',
       color: 'from-purple-500 to-fuchsia-600',
     }
@@ -84,44 +82,25 @@ export default function AdminHome() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-12">
           {sections.map((section, idx) => (
             <motion.div
-              key={idx}
+              key={section.link}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ delay: 0.2 + idx * 0.1 }}
             >
               <Link 
                 href={section.link}
-                className={`group block relative bg-white rounded-[32px] overflow-hidden shadow-sm border border-gray-100 hover:shadow-2xl hover:-translate-y-2 transition-all duration-500 ${section.comingSoon ? 'pointer-events-none grayscale opacity-70' : ''}`}
+                className="group block relative h-full bg-white rounded-[32px] overflow-hidden shadow-sm border border-gray-100 hover:shadow-2xl hover:-translate-y-2 transition-all duration-500"
               >
-                {/* Image Container */}
-                <div className="aspect-[16/10] overflow-hidden relative">
-                  <img 
-                    src={section.img} 
-                    alt={section.title}
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
-                  />
-                  <div className={`absolute inset-0 bg-gradient-to-t ${section.color} opacity-20 group-hover:opacity-40 transition-opacity`} />
-                  
-                  {section.comingSoon && (
-                    <div className="absolute top-6 right-6 bg-navy/80 text-white text-[10px] font-black uppercase tracking-widest px-4 py-2 rounded-full backdrop-blur-md">
-                      Coming Soon
-                    </div>
-                  )}
-                </div>
-
-                {/* Content */}
                 <div className="p-8 lg:p-10">
-                  <div className="flex justify-between items-center mb-4">
+                  <div className="flex justify-between items-center gap-3 mb-4">
                     <h2 className="text-2xl font-display font-bold text-navy group-hover:text-rose-600 transition-colors">
                       {section.title}
                     </h2>
-                    {!section.comingSoon && (
-                      <div className="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center group-hover:bg-rose-50 group-hover:text-rose-600 transition-all">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M5 12h14m-7-7l7 7-7 7"/>
-                        </svg>
-                      </div>
-                    )}
+                    <div className="w-10 h-10 shrink-0 rounded-full bg-gray-50 flex items-center justify-center group-hover:bg-rose-50 group-hover:text-rose-600 transition-all">
+                      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M5 12h14m-7-7l7 7-7 7"/>
+                      </svg>
+                    </div>
                   </div>
                   <p className="text-gray-500 leading-relaxed text-sm lg:text-base">
                     {section.desc}

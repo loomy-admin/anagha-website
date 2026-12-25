@@ -9,6 +9,8 @@ export type CheckoutCartItem = {
 export type CheckoutLineItem = {
   name: string;
   tag_number: string;
+  display_price?: number | null;
+  image_url?: string | null;
 };
 
 export type CheckoutSession = {
@@ -30,38 +32,59 @@ export type CheckoutSession = {
   /** Website bill page URL for iframe / open-in-tab */
   bill_url?: string | null;
   expires_at?: string | null;
-  payment_provider?: 'razorpay';
+  payment_provider?: 'razorpay' | 'cod';
   created_at?: string | null;
   items_amount?: number;
   shipping_amount?: number;
   shipping_method_id?: string | null;
   shipping_method_name?: string | null;
   shipping_eta?: string | null;
+  promo?: {
+    offer?: { name?: string; code?: string | null; discount?: number } | null;
+    coupon?: { name?: string; code?: string | null; discount?: number } | null;
+    discount?: number;
+  } | null;
   shipping_address?: Record<string, unknown> | null;
   courier_name?: string | null;
   tracking_number?: string | null;
   tracking_url?: string | null;
   packed_at?: string | null;
   shipped_at?: string | null;
+  out_for_delivery_at?: string | null;
   delivered_at?: string | null;
+  confirmed_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason_code?: string | null;
+  cancel_reason?: string | null;
+  cancelled_by?: string | null;
+  refund_status?: string | null;
+  refund_amount?: number | null;
+  refunded_at?: string | null;
+  can_cancel_customer?: boolean;
+  can_cancel_admin?: boolean;
 };
 
-export type CheckoutPayment = {
-  mode: 'razorpay';
-  provider: 'razorpay';
-  keyId: string;
-  orderId: string;
-  amountPaise: number;
-  currency: string;
-  merchantTransactionId: string;
-  displayName: string;
-  redirectUrl: string;
-  prefill?: {
-    name?: string;
-    email?: string;
-    contact?: string;
-  };
-};
+export type CheckoutPayment =
+  | {
+      mode: 'razorpay';
+      provider: 'razorpay';
+      keyId: string;
+      orderId: string;
+      amountPaise: number;
+      currency: string;
+      merchantTransactionId: string;
+      displayName: string;
+      redirectUrl: string;
+      prefill?: {
+        name?: string;
+        email?: string;
+        contact?: string;
+      };
+    }
+  | {
+      mode: 'cod';
+      provider: 'cod';
+    };
 
 const CART_KEY = 'anagha_cart_v2';
 const LEGACY_CART_KEY = 'anagha_checkout_cart_v1';
@@ -203,8 +226,14 @@ export function clearCartItem() {
 export async function createCheckoutSession(input: {
   tag_number?: string;
   tag_numbers?: string[];
-  shippingAddress?: any;
+  shippingAddress?: unknown;
   shipping_method_id?: string;
+  coupon_code?: string;
+  offer_id?: string;
+  offer_code?: string;
+  skip_offer?: boolean;
+  skip_coupon?: boolean;
+  payment_method?: 'razorpay' | 'cod';
 }) {
   const tags = (input.tag_numbers?.length
     ? input.tag_numbers
@@ -215,13 +244,19 @@ export async function createCheckoutSession(input: {
     .map((t) => String(t || '').trim().toUpperCase())
     .filter(Boolean);
 
-  const payload: any = tags.length === 1 ? { tag_number: tags[0] } : { tag_numbers: tags };
+  const payload: typeof input = tags.length === 1 ? { tag_number: tags[0] } : { tag_numbers: tags };
   if (input.shippingAddress) {
     payload.shippingAddress = input.shippingAddress;
   }
   if (input.shipping_method_id) {
     payload.shipping_method_id = input.shipping_method_id;
   }
+  if (input.coupon_code) payload.coupon_code = input.coupon_code;
+  if (input.offer_id) payload.offer_id = input.offer_id;
+  if (input.offer_code) payload.offer_code = input.offer_code;
+  if (input.skip_offer) payload.skip_offer = true;
+  if (input.skip_coupon) payload.skip_coupon = true;
+  if (input.payment_method) payload.payment_method = input.payment_method;
 
   const res = await fetch('/api/checkout/session', {
     method: 'POST',
@@ -251,6 +286,21 @@ export async function fetchMyOrders() {
   return (body.data || []) as CheckoutSession[];
 }
 
+export async function fetchMyOrder(id: string) {
+  const res = await fetch(`/api/checkout/my-orders/${encodeURIComponent(id)}`, {
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    throw Object.assign(new Error('Sign in required'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw new Error(body.error || 'Could not load order');
+  }
+  return body.data as CheckoutSession;
+}
+
 export async function fetchCheckoutSession(id: string) {
   const res = await fetch(`/api/checkout/session/${encodeURIComponent(id)}`, {
     cache: 'no-store',
@@ -271,6 +321,26 @@ export async function fetchCheckoutPayment(sessionId: string) {
     throw new Error(body.error || 'Payment details not found');
   }
   return body.data as { session: CheckoutSession; payment: CheckoutPayment | null };
+}
+
+export async function cancelMyOrder(
+  orderId: string,
+  input: { reason_code: string; reason_text?: string },
+) {
+  const res = await fetch(`/api/checkout/my-orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    throw Object.assign(new Error('Sign in required'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw new Error(body.error || 'Could not cancel order');
+  }
+  return body.data as CheckoutSession;
 }
 
 export async function cancelCheckoutSession(sessionId: string) {
@@ -321,6 +391,8 @@ export function orderLineItems(session: CheckoutSession): CheckoutLineItem[] {
       .map((item) => ({
         name: String(item.name || 'Jewellery').trim() || 'Jewellery',
         tag_number: String(item.tag_number || '').trim().toUpperCase(),
+        display_price: item.display_price ?? null,
+        image_url: item.image_url ?? null,
       }))
       .filter((item) => item.tag_number || item.name);
   }

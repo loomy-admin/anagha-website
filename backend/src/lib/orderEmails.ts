@@ -127,6 +127,7 @@ type OrderView = {
   ordersUrl: string;
   itemsHtml: string;
   itemsAmount: number;
+  discountAmount: number;
   shippingAmount: number;
   shippingName: string;
   shippingEta: string;
@@ -183,6 +184,14 @@ function orderView(session: Record<string, unknown>, items: LineItem[] = []): Or
     pricedLines[0].amount = fallbackItemsTotal;
   }
   const itemsAmount = pricedSum > 0 ? pricedSum : fallbackItemsTotal;
+  const payload =
+    session.paymentPayload && typeof session.paymentPayload === 'object'
+      ? (session.paymentPayload as { promo?: { discount?: unknown } })
+      : session.payment_payload && typeof session.payment_payload === 'object'
+        ? (session.payment_payload as { promo?: { discount?: unknown } })
+        : {};
+  const discountAmount = Number(payload.promo?.discount);
+  const discount = Number.isFinite(discountAmount) && discountAmount > 0 ? discountAmount : 0;
   const itemsHtml = pricedLines.length
     ? pricedLines
         .map(
@@ -208,6 +217,7 @@ function orderView(session: Record<string, unknown>, items: LineItem[] = []): Or
     ordersUrl: `${siteBase()}/account/orders`,
     itemsHtml,
     itemsAmount,
+    discountAmount: discount,
     shippingAmount,
     shippingName: sessionText(session, 'shippingMethodName', 'shipping_method_name'),
     shippingEta: sessionText(session, 'shippingEta', 'shipping_eta').trim(),
@@ -279,17 +289,25 @@ function itemsBlock(view: OrderView) {
     </tr>`;
 }
 
-function paidTotal(view: OrderView) {
+function paidTotal(view: OrderView, label = 'Total paid') {
   return `
     <tr>
       <td style="padding:4px 28px 16px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;color:#555;">
+          ${
+            view.discountAmount
+              ? `<tr>
+            <td style="padding:6px 0;">Discount</td>
+            <td style="padding:6px 0;text-align:right;">-${rupees(view.discountAmount)}</td>
+          </tr>`
+              : ''
+          }
           <tr>
             <td style="padding:6px 0;">Shipping${view.shippingName ? ` · ${escapeHtml(view.shippingName)}` : ''}</td>
             <td style="padding:6px 0;text-align:right;">${view.shippingAmount > 0 ? rupees(view.shippingAmount) : 'Free'}</td>
           </tr>
           <tr>
-            <td style="padding:10px 0 0;border-top:1px solid #eee;font-weight:bold;color:#032C5E;">Total paid</td>
+            <td style="padding:10px 0 0;border-top:1px solid #eee;font-weight:bold;color:#032C5E;">${label}</td>
             <td style="padding:10px 0 0;border-top:1px solid #eee;text-align:right;font-weight:bold;color:#032C5E;">${rupees(view.totalAmount)}</td>
           </tr>
         </table>
@@ -301,23 +319,22 @@ function cta(href: string, label: string, color: string) {
   return `<a href="${escapeHtml(href)}" style="display:inline-block;background:${color};color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:999px;font-size:13px;font-weight:bold;margin:0 6px 10px;">${escapeHtml(label)}</a>`;
 }
 
-/** After payment — order placed, invoice already sent separately. */
+/** Sent after the store confirms the order. */
 export function confirmationHtml(session: Record<string, unknown>, items: LineItem[] = []) {
   const view = orderView(session, items);
   const body = `
     <tr>
       <td style="padding:28px 28px 8px;">
         <div style="display:inline-block;background:#c2410c;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Order confirmed</div>
-        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Thank you. We have received your order.</h1>
+        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Your order is confirmed.</h1>
         <p style="margin:0;color:#666;font-size:14px;line-height:1.6;">
-          Hello ${escapeHtml(view.name)}, your payment is complete. A sales invoice was emailed separately.
-          This is an online delivery order. Our team will now prepare your jewellery.
+          Hello ${escapeHtml(view.name)}, our team will now prepare your jewellery for delivery.
         </p>
       </td>
     </tr>
     ${orderBox(view)}
     ${itemsBlock(view)}
-    ${paidTotal(view)}
+    ${paidTotal(view, 'Order total')}
     <tr>
       <td style="padding:0 28px 20px;">
         <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#888;font-weight:bold;">Deliver to</p>
@@ -405,10 +422,10 @@ export function shippedHtml(session: Record<string, unknown>, items: LineItem[] 
   const body = `
     <tr>
       <td style="padding:28px 28px 8px;">
-        <div style="display:inline-block;background:#032C5E;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Shipped</div>
+        <div style="display:inline-block;background:#032C5E;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Dispatched</div>
         <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Your order is on the way.</h1>
         <p style="margin:0 0 18px;color:#666;font-size:14px;line-height:1.6;">
-          Hello ${escapeHtml(view.name)}, order ${escapeHtml(view.billNo)} has been shipped.
+          Hello ${escapeHtml(view.name)}, order ${escapeHtml(view.billNo)} has been dispatched.
         </p>
         ${trackPanel}
       </td>
@@ -431,7 +448,44 @@ export function shippedHtml(session: Record<string, unknown>, items: LineItem[] 
     accentBar: '#f1592a',
     logoUrl: view.logoUrl,
     body,
-    footer: `Anagha Jewellers · Vijayawada<br/>Shipping update for ${escapeHtml(view.billNo)}.`,
+    footer: `Anagha Jewellers · Vijayawada<br/>Dispatch update for ${escapeHtml(view.billNo)}.`,
+  });
+}
+
+/** Out for delivery — last mile. */
+export function outForDeliveryHtml(session: Record<string, unknown>, items: LineItem[] = []) {
+  const view = orderView(session, items);
+  const hasTrack = Boolean(view.trackingNumber || view.trackingUrl || view.courierName);
+  const body = `
+    <tr>
+      <td style="padding:28px 28px 8px;">
+        <div style="display:inline-block;background:#032C5E;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Out for delivery</div>
+        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Your order is out for delivery.</h1>
+        <p style="margin:0 0 18px;color:#666;font-size:14px;line-height:1.6;">
+          Hello ${escapeHtml(view.name)}, order ${escapeHtml(view.billNo)} is with the courier for delivery today.
+        </p>
+        ${
+          hasTrack
+            ? `<p style="margin:0;font-size:14px;color:#333;">${view.courierName ? `${escapeHtml(view.courierName)} · ` : ''}${
+                view.trackingNumber ? `Tracking ID ${escapeHtml(view.trackingNumber)}` : ''
+              }</p>`
+            : ''
+        }
+      </td>
+    </tr>
+    ${orderBox(view)}
+    ${itemsBlock(view)}
+    <tr>
+      <td style="padding:8px 28px 28px;text-align:center;">
+        ${cta(view.ordersUrl, 'View order status', '#032C5E')}
+      </td>
+    </tr>`;
+  return shell({
+    headerColor: '#032C5E',
+    accentBar: '#f1592a',
+    logoUrl: view.logoUrl,
+    body,
+    footer: `Anagha Jewellers · Vijayawada<br/>Out for delivery update for ${escapeHtml(view.billNo)}.`,
   });
 }
 
@@ -472,10 +526,61 @@ export function deliveredHtml(session: Record<string, unknown>, items: LineItem[
   });
 }
 
+export function cancelledHtml(session: Record<string, unknown>, items: LineItem[] = []) {
+  const view = orderView(session, items);
+  const reason = sessionText(session, 'cancelReasonText', 'cancel_reason_text', 'cancelReason', 'cancel_reason');
+  const payload =
+    session.paymentPayload && typeof session.paymentPayload === 'object'
+      ? (session.paymentPayload as Record<string, unknown>)
+      : session.payment_payload && typeof session.payment_payload === 'object'
+        ? (session.payment_payload as Record<string, unknown>)
+        : null;
+  const isCod =
+    String(payload?.provider || payload?.mode || payload?.payment_method || '').toLowerCase() === 'cod' ||
+    sessionText(session, 'razorpayPaymentId', 'razorpay_payment_id').startsWith('COD-') ||
+    sessionText(session, 'payment_provider').toLowerCase() === 'cod';
+  const refundStatus = sessionText(session, 'refundStatus', 'refund_status') || 'pending';
+  const refundCopy = isCod
+    ? 'This was a Cash on Delivery order, so no online payment was charged.'
+    : refundStatus === 'processed'
+      ? 'Your refund has been processed to the original payment method.'
+      : refundStatus === 'failed'
+        ? 'The order is cancelled. Our team will complete the refund shortly.'
+        : 'Your refund has been started and usually reaches the original payment method in 5–7 working days.';
+  const body = `
+    <tr>
+      <td style="padding:28px 28px 8px;">
+        <div style="display:inline-block;background:#9f1239;color:#fff;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:bold;padding:6px 12px;border-radius:999px;">Cancelled</div>
+        <h1 style="margin:16px 0 8px;font-size:24px;line-height:1.3;color:#032C5E;">Your order has been cancelled.</h1>
+        <p style="margin:0;color:#666;font-size:14px;line-height:1.6;">
+          Hello ${escapeHtml(view.name)}, order ${escapeHtml(view.billNo)} is cancelled.
+          ${reason ? ` Reason: ${escapeHtml(reason)}.` : ''}
+          ${escapeHtml(refundCopy)}
+        </p>
+      </td>
+    </tr>
+    ${orderBox(view)}
+    ${itemsBlock(view)}
+    ${paidTotal(view)}
+    <tr>
+      <td style="padding:8px 28px 28px;text-align:center;">
+        ${cta(`${view.ordersUrl}`, 'View order', '#032C5E')}
+      </td>
+    </tr>`;
+  return shell({
+    headerColor: '#032C5E',
+    accentBar: '#f1592a',
+    logoUrl: view.logoUrl,
+    body,
+    footer: `Anagha Jewellers · Vijayawada<br/>Cancellation update for ${escapeHtml(view.billNo)}.`,
+  });
+}
+
 export function htmlForFulfillment(session: Record<string, unknown>, items: LineItem[] = []) {
   const status = sessionText(session, 'status');
   if (status === 'delivered') return { kind: 'delivered', html: deliveredHtml(session, items), subject: `Order ${orderNumber(session)} has been delivered` };
-  if (status === 'shipped') return { kind: 'shipped', html: shippedHtml(session, items), subject: `Order ${orderNumber(session)} has been shipped` };
+  if (status === 'out_for_delivery') return { kind: 'out_for_delivery', html: outForDeliveryHtml(session, items), subject: `Order ${orderNumber(session)} is out for delivery` };
+  if (status === 'shipped') return { kind: 'shipped', html: shippedHtml(session, items), subject: `Order ${orderNumber(session)} has been dispatched` };
   if (status === 'packed') return { kind: 'packed', html: packedHtml(session, items), subject: `Order ${orderNumber(session)} has been packed` };
   if (
     sessionText(session, 'trackingNumber', 'tracking_number') ||

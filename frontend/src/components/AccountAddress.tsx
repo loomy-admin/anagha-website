@@ -1,13 +1,30 @@
 'use client';
 
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { fetchMe, updateMe, type WebsiteCustomer, type ShippingAddress } from '@/lib/auth';
+import {
+  getCurrentLocation,
+  reverseGeocode,
+  type DetectedAddress,
+  type GeoPoint,
+} from '@/lib/location';
+
+function normalizeIndianMobile(raw: string) {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length <= 10) return digits;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('+') || trimmed.startsWith('0') || digits.length >= 12) {
+    return digits.slice(-10);
+  }
+  return digits.slice(0, 10);
+}
 
 export default function AccountAddress() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextUrl = searchParams.get('next');
+  const locateOnOpen = searchParams.get('locate') === '1';
 
   const [customer, setCustomer] = useState<WebsiteCustomer | null>(null);
   const [loading, setLoading] = useState(true);
@@ -31,6 +48,10 @@ export default function AccountAddress() {
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [fetchingPincode, setFetchingPincode] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [locationNote, setLocationNote] = useState<string | null>(null);
+  const autoLocateRef = useRef(false);
+  const locationFilledPincodeRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -39,7 +60,15 @@ export default function AccountAddress() {
         const me = await fetchMe();
         if (cancelled) return;
         if (!me) {
-          router.replace(`/account/login?next=${encodeURIComponent('/account/address' + (nextUrl ? `?next=${nextUrl}` : ''))}`);
+          const addressQuery = [
+            nextUrl ? `next=${encodeURIComponent(nextUrl)}` : '',
+            locateOnOpen ? 'locate=1' : '',
+          ]
+            .filter(Boolean)
+            .join('&');
+          router.replace(
+            `/account/login?next=${encodeURIComponent(`/account/address${addressQuery ? `?${addressQuery}` : ''}`)}`,
+          );
           return;
         }
         setCustomer(me);
@@ -54,7 +83,9 @@ export default function AccountAddress() {
         setAddresses(existing);
         
         // If coming from checkout and no addresses, show the add form immediately
-        if (nextUrl === '/checkout' && existing.length === 0) {
+        if ((nextUrl === '/checkout' && existing.length === 0) || locateOnOpen) {
+          setRecipientName(me.name || '');
+          setMobile((me.mobile || '').replace(/\D/g, '').slice(-10));
           setFormMode('add');
         }
 
@@ -66,11 +97,12 @@ export default function AccountAddress() {
     }
     load();
     return () => { cancelled = true; };
-  }, [router, nextUrl]);
+  }, [router, nextUrl, locateOnOpen]);
 
   useEffect(() => {
     async function fetchPincodeDetails() {
       if (pincode.length === 6 && /^\d+$/.test(pincode)) {
+        if (locationFilledPincodeRef.current) return;
         setFetchingPincode(true);
         try {
           const res = await fetch(`https://api.postalpincode.in/pincode/${pincode}`);
@@ -90,6 +122,54 @@ export default function AccountAddress() {
     fetchPincodeDetails();
   }, [pincode]);
 
+  useEffect(() => {
+    if (!locateOnOpen || formMode !== 'add' || autoLocateRef.current) return;
+    autoLocateRef.current = true;
+    void useCurrentLocation();
+    // Run once when checkout asks to start from the current location.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locateOnOpen, formMode]);
+
+  function applyDetectedAddress(detected: DetectedAddress) {
+    if (detected.pincode) {
+      locationFilledPincodeRef.current = Boolean(detected.city && detected.state);
+      setPincode(detected.pincode);
+    }
+    const resolvedAddressLine =
+      detected.addressLine || detected.street || detected.locality || detected.city || '';
+    if (resolvedAddressLine) setAddressLine(resolvedAddressLine);
+    if (detected.street) setStreet(detected.street);
+    if (detected.locality) setLocality(detected.locality);
+    if (detected.landmark) setLandmark(detected.landmark);
+    if (detected.city) setCity(detected.city);
+    if (detected.state) setState(detected.state);
+    setLocationNote(
+      detected.display
+        ? `Filled from your location: ${detected.display}. Check the house / flat number before saving.`
+        : 'Filled from your location. Check the house / flat number before saving.',
+    );
+  }
+
+  async function fillFromPoint(point: GeoPoint) {
+    const detected = await reverseGeocode(point.lat, point.lng);
+    applyDetectedAddress(detected);
+  }
+
+  async function useCurrentLocation() {
+    setError(null);
+    setLocating(true);
+    setLocationNote('Detecting your current location…');
+    try {
+      const point = await getCurrentLocation();
+      await fillFromPoint(point);
+    } catch (err) {
+      setLocationNote(null);
+      setError(err instanceof Error ? err.message : 'Could not use current location');
+    } finally {
+      setLocating(false);
+    }
+  }
+
   function resetForm() {
     setPincode('');
     setRecipientName('');
@@ -103,9 +183,21 @@ export default function AccountAddress() {
     setState('');
     setFormMode(null);
     setEditingAddressId(null);
+    setLocationNote(null);
+    setLocating(false);
+    locationFilledPincodeRef.current = false;
+  }
+
+  function openAddForm() {
+    resetForm();
+    setRecipientName(customer?.name || '');
+    setMobile((customer?.mobile || '').replace(/\D/g, '').slice(-10));
+    setFormMode('add');
   }
 
   function handleEdit(address: ShippingAddress) {
+    setLocationNote(null);
+    locationFilledPincodeRef.current = false;
     setPincode(address.pincode || '');
     setRecipientName(address.recipientName || '');
     setMobile(address.mobile || '');
@@ -242,7 +334,7 @@ export default function AccountAddress() {
         <h2 className="font-domine text-xl text-[#032C5E] font-bold">Address Book</h2>
         {!formMode && (
           <button 
-            onClick={() => { resetForm(); setFormMode('add'); }}
+            onClick={openAddForm}
             className="text-xs font-bold text-[#f1592a] uppercase tracking-wide hover:underline"
           >
             + Add New Address
@@ -268,7 +360,7 @@ export default function AccountAddress() {
             <div className="text-center py-10 bg-white border border-gray-100 rounded-xl">
               <p className="text-gray-500 text-sm mb-4">You have no saved addresses.</p>
               <button 
-                onClick={() => { resetForm(); setFormMode('add'); }}
+                onClick={openAddForm}
                 className="bg-[#032C5E] text-white text-xs font-bold uppercase tracking-widest px-6 py-2.5 rounded hover:bg-opacity-90"
               >
                 Add Address
@@ -340,14 +432,34 @@ export default function AccountAddress() {
             </h3>
             <button onClick={resetForm} className="text-gray-400 hover:text-gray-600 text-sm">Cancel</button>
           </div>
-          <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5">
+          <form onSubmit={handleSave} autoComplete="on" className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5">
+            <div className="md:col-span-2 rounded-lg border border-[#032C5E]/10 bg-[#f7f9fc] p-4">
+              <p className="text-sm font-medium text-[#032C5E] mb-3">Use your location</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void useCurrentLocation()}
+                  disabled={locating}
+                  className="bg-[#032C5E] text-white text-[11px] font-bold uppercase tracking-widest px-4 py-2 rounded disabled:opacity-50"
+                >
+                  {locating ? 'Detecting…' : 'Use current location'}
+                </button>
+              </div>
+              <p className="text-xs text-gray-500 mt-2">
+                Allow location access to fill pin code, address, street, locality, landmark, city, and state.
+              </p>
+              {locationNote ? <p className="text-xs text-[#032C5E] mt-2">{locationNote}</p> : null}
+            </div>
             
             <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Country</label>
+              <label htmlFor="country" className="block text-sm font-medium text-gray-700 mb-1">Country</label>
               <input
                 type="text"
+                id="country"
+                name="country"
+                autoComplete="shipping country-name"
                 value="India"
-                disabled
+                readOnly
                 className="w-full border border-gray-200 rounded-md px-4 py-2 bg-gray-50 text-gray-500 text-sm cursor-not-allowed"
               />
             </div>
@@ -359,8 +471,14 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="pincode"
+                name="postal-code"
+                autoComplete="shipping postal-code"
+                inputMode="numeric"
                 value={pincode}
-                onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={(e) => {
+                  locationFilledPincodeRef.current = false;
+                  setPincode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                }}
                 required
                 placeholder="6 digits [0-9] PIN code"
                 pattern="[0-9]{6}"
@@ -378,6 +496,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="recipientName"
+                name="name"
+                autoComplete="shipping name"
                 value={recipientName}
                 onChange={(e) => setRecipientName(e.target.value)}
                 required
@@ -396,8 +516,11 @@ export default function AccountAddress() {
                 <input
                   type="tel"
                   id="mobile"
+                  name="tel"
+                  autoComplete="shipping tel-national"
+                  inputMode="tel"
                   value={mobile}
-                  onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  onChange={(e) => setMobile(normalizeIndianMobile(e.target.value))}
                   required
                   pattern="[0-9]{10}"
                   className="flex-1 min-w-0 block w-full px-4 py-2 rounded-none rounded-r-md border border-gray-300 text-sm text-gray-800 focus:outline-none focus:ring-1 focus:ring-[#032C5E] focus:border-[#032C5E]"
@@ -416,8 +539,11 @@ export default function AccountAddress() {
                 <input
                   type="tel"
                   id="altMobile"
+                  name="alt-tel"
+                  autoComplete="off"
+                  inputMode="tel"
                   value={altMobile}
-                  onChange={(e) => setAltMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  onChange={(e) => setAltMobile(normalizeIndianMobile(e.target.value))}
                   pattern="[0-9]{10}"
                   className="flex-1 min-w-0 block w-full px-4 py-2 rounded-none rounded-r-md border border-gray-300 text-sm text-gray-800 focus:outline-none focus:ring-1 focus:ring-[#032C5E] focus:border-[#032C5E]"
                 />
@@ -431,6 +557,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="addressLine"
+                name="address-line1"
+                autoComplete="shipping address-line1"
                 value={addressLine}
                 onChange={(e) => setAddressLine(e.target.value)}
                 required
@@ -445,6 +573,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="street"
+                name="address-line2"
+                autoComplete="shipping address-line2"
                 value={street}
                 onChange={(e) => setStreet(e.target.value)}
                 required
@@ -459,6 +589,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="locality"
+                name="address-line3"
+                autoComplete="shipping address-line3"
                 value={locality}
                 onChange={(e) => setLocality(e.target.value)}
                 required
@@ -473,6 +605,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="landmark"
+                name="landmark"
+                autoComplete="off"
                 value={landmark}
                 onChange={(e) => setLandmark(e.target.value)}
                 className="w-full border border-gray-300 rounded-md px-4 py-2 text-sm text-gray-800 focus:outline-none focus:ring-1 focus:ring-[#032C5E] focus:border-[#032C5E]"
@@ -486,6 +620,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="city"
+                name="city"
+                autoComplete="shipping address-level2"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 required
@@ -500,6 +636,8 @@ export default function AccountAddress() {
               <input
                 type="text"
                 id="state"
+                name="state"
+                autoComplete="shipping address-level1"
                 value={state}
                 onChange={(e) => setState(e.target.value)}
                 required

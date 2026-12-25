@@ -5,16 +5,18 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import { formatDisplayPrice } from '@/lib/erpCatalog';
 import { formatOrderAddressLines } from '@/lib/orderAddress';
-import { fetchAdminOrders, updateAdminOrder } from '@/lib/shipping';
+import { cancelAdminOrder, fetchAdminOrders, retryAdminRefund, updateAdminOrder } from '@/lib/shipping';
 import { orderLineItems, publicOrderId, type CheckoutSession } from '@/lib/checkout';
+import { CANCEL_REASONS, type CancelReasonCode } from '@/lib/cancelReasons';
+import {
+  CONFIRMED,
+  ORDER_TRACK_STEPS,
+  PENDING_CONFIRMATION,
+  orderStatusLabel,
+  orderStatusRank,
+  refundStatusLabel,
+} from '@/lib/orderStatus';
 import DateRangeCalendar from '@/components/DateRangeCalendar';
-
-const STATUSES = [
-  { id: 'paid', label: 'Paid' },
-  { id: 'packed', label: 'Packed' },
-  { id: 'shipped', label: 'Shipped' },
-  { id: 'delivered', label: 'Delivered' },
-];
 
 const COURIERS = ['DTDC', 'Blue Dart', 'Delhivery', 'India Post', 'Professional Couriers', 'Other'];
 
@@ -64,11 +66,25 @@ export default function AdminOrdersPage() {
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [cancelOrder, setCancelOrder] = useState<CheckoutSession | null>(null);
+  const [reasonCode, setReasonCode] = useState<CancelReasonCode | null>(null);
+  const [reasonText, setReasonText] = useState('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelDialog = useRef<HTMLDialogElement>(null);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [mode, setMode] = useState<'all' | 'today' | 'month' | 'range'>('all');
   const [rangeOpen, setRangeOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+  const cancelReason = reasonCode && (reasonCode !== 'other' || reasonText.trim().length >= 3)
+    ? { reason_code: reasonCode, reason_text: reasonCode === 'other' ? reasonText.trim() : undefined }
+    : null;
+
+  useEffect(() => {
+    const dialog = cancelDialog.current;
+    if (cancelOrder && dialog && !dialog.open) dialog.showModal();
+  }, [cancelOrder]);
 
   useEffect(() => {
     if (!rangeOpen) return;
@@ -108,6 +124,41 @@ export default function AdminOrdersPage() {
 
   function patchDraft(id: string, patch: Partial<Draft>) {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }
+
+  function closeCancelDialog() {
+    if (cancelling) return;
+    cancelDialog.current?.close();
+    setCancelOrder(null);
+  }
+
+  async function submitAdminCancel() {
+    if (!cancelOrder || !cancelReason || cancelling) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const updated = (await cancelAdminOrder(cancelOrder.id, cancelReason)) as CheckoutSession;
+      setOrders((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+      cancelDialog.current?.close();
+      setCancelOrder(null);
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : 'Could not cancel order');
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function retryRefund(id: string) {
+    setSavingId(id);
+    setError(null);
+    try {
+      const updated = (await retryAdminRefund(id)) as CheckoutSession;
+      setOrders((prev) => prev.map((row) => (row.id === id ? { ...row, ...updated } : row)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not retry refund');
+    } finally {
+      setSavingId(null);
+    }
   }
 
   async function save(id: string) {
@@ -213,7 +264,7 @@ export default function AdminOrdersPage() {
             <div>
               <h1 className="text-3xl font-display font-bold text-navy">Orders</h1>
               <p className="text-sm text-gray-500 mt-1">
-                Pack, ship, and mark delivered. Tracking shows on the customer order page.
+                Confirm new orders before packing them. Cancel is available until the order is dispatched.
               </p>
             </div>
           </div>
@@ -320,6 +371,10 @@ export default function AdminOrdersPage() {
                         tracking_number: '',
                         tracking_url: '',
                       };
+                      const awaitingConfirmation = order.status === PENDING_CONFIRMATION;
+                      const statusOptions = awaitingConfirmation
+                        ? ORDER_TRACK_STEPS.filter(({ id }) => id === PENDING_CONFIRMATION || id === CONFIRMED)
+                        : ORDER_TRACK_STEPS.slice(orderStatusRank(order.status));
                       const lines = orderLineItems(order);
                       const address = formatOrderAddressLines(order.shipping_address);
                       const customCourier =
@@ -365,22 +420,39 @@ export default function AdminOrdersPage() {
                           </td>
                           <td className="px-3 py-3 text-right whitespace-nowrap">
                             <p className="font-bold text-[#222]">{formatDisplayPrice(order.amount)}</p>
+                            {order.promo?.discount ? (
+                              <p className="text-gray-400">
+                                {order.promo.coupon?.code || order.promo.offer?.name || 'Offer'} −
+                                {formatDisplayPrice(order.promo.discount)}
+                              </p>
+                            ) : null}
                             {order.shipping_amount ? (
                               <p className="text-gray-400">incl. {formatDisplayPrice(order.shipping_amount)} shipping</p>
                             ) : null}
                           </td>
                           <td className="px-3 py-3">
-                            <select
-                              value={draft.status}
-                              onChange={(e) => patchDraft(order.id, { status: e.target.value })}
-                              className={inputClass}
-                            >
-                              {STATUSES.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.label}
-                                </option>
-                              ))}
-                            </select>
+                            {order.status === 'cancelled' ? (
+                              <div>
+                                <p className="font-semibold text-rose-700">Cancelled</p>
+                                {order.cancel_reason ? <p className="text-gray-500 mt-1">{order.cancel_reason}</p> : null}
+                                {refundStatusLabel(order.refund_status) ? (
+                                  <p className="text-gray-500 mt-1">{refundStatusLabel(order.refund_status)}</p>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <select
+                                aria-label={`Status for ${publicOrderId(order)}`}
+                                value={draft.status}
+                                onChange={(e) => patchDraft(order.id, { status: e.target.value })}
+                                className={inputClass}
+                              >
+                                {statusOptions.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {orderStatusLabel(s.id)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </td>
                           <td className="px-3 py-3 space-y-1.5">
                             <select
@@ -428,15 +500,41 @@ export default function AdminOrdersPage() {
                               placeholder="Tracking URL"
                             />
                           </td>
-                          <td className="px-3 py-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => save(order.id)}
-                              disabled={savingId === order.id}
-                              className="bg-navy text-white text-[10px] font-bold uppercase tracking-widest px-4 py-2 rounded-full disabled:opacity-60"
-                            >
-                              {savingId === order.id ? 'Saving…' : 'Update'}
-                            </button>
+                          <td className="px-3 py-3 whitespace-nowrap space-y-2">
+                            {order.status !== 'cancelled' ? (
+                              <button
+                                type="button"
+                                onClick={() => save(order.id)}
+                                disabled={savingId === order.id}
+                                className="bg-navy text-white text-[10px] font-bold uppercase tracking-widest px-4 py-2 rounded-full disabled:opacity-60"
+                              >
+                                {savingId === order.id ? 'Saving…' : awaitingConfirmation && draft.status === CONFIRMED ? 'Confirm order' : 'Update'}
+                              </button>
+                            ) : null}
+                            {order.can_cancel_admin ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelOrder(order);
+                                  setReasonCode(null);
+                                  setReasonText('');
+                                  setCancelError(null);
+                                }}
+                                className="block text-[10px] font-bold uppercase tracking-widest text-rose-700"
+                              >
+                                Cancel
+                              </button>
+                            ) : null}
+                            {order.status === 'cancelled' && order.cancelled_at && order.refund_status !== 'processed' ? (
+                              <button
+                                type="button"
+                                onClick={() => void retryRefund(order.id)}
+                                disabled={savingId === order.id}
+                                className="block text-[10px] font-bold uppercase tracking-widest text-navy disabled:opacity-60"
+                              >
+                                Retry refund
+                              </button>
+                            ) : null}
                           </td>
                         </tr>
                       );
@@ -448,6 +546,77 @@ export default function AdminOrdersPage() {
           </>
         )}
       </main>
+
+      {cancelOrder ? (
+        <dialog
+          ref={cancelDialog}
+          aria-labelledby="admin-cancel-title"
+          aria-describedby="admin-cancel-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            closeCancelDialog();
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeCancelDialog();
+          }}
+          className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-0 shadow-xl backdrop:bg-black/40"
+        >
+          <div className="p-5">
+            <h3 id="admin-cancel-title" className="text-lg font-bold text-navy">Cancel {publicOrderId(cancelOrder)}?</h3>
+            <p id="admin-cancel-description" className="mt-2 text-sm text-gray-600">
+              {cancelOrder.payment_provider === 'cod'
+                ? 'Confirming will cancel the order and restock the jewellery.'
+                : 'Confirming will restock the jewellery and start a full refund to the original payment method.'}
+            </p>
+            <fieldset disabled={cancelling} className="mt-4 space-y-2">
+              <legend className="mb-2 text-sm font-semibold text-navy">Choose a reason</legend>
+              {CANCEL_REASONS.map((reason) => (
+                <label key={reason.code} className="flex items-start gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="admin-cancel-reason"
+                    className="mt-1"
+                    checked={reasonCode === reason.code}
+                    onChange={() => setReasonCode(reason.code)}
+                  />
+                  <span>{reason.label}</span>
+                </label>
+              ))}
+            </fieldset>
+            {reasonCode === 'other' ? (
+              <textarea
+                value={reasonText}
+                onChange={(e) => setReasonText(e.target.value)}
+                disabled={cancelling}
+                aria-label="Cancellation reason"
+                maxLength={200}
+                rows={3}
+                placeholder="Please tell us the reason"
+                className="mt-3 w-full rounded-xl border border-gray-200 px-3 py-2 text-sm outline-none focus:border-navy"
+              />
+            ) : null}
+            {cancelError ? <p role="alert" className="mt-3 text-sm text-rose-700">{cancelError}</p> : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeCancelDialog}
+                disabled={cancelling}
+                className="rounded-full border border-gray-200 px-4 py-2 text-sm font-semibold"
+              >
+                Keep order
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitAdminCancel()}
+                disabled={cancelling || !cancelReason}
+                className="rounded-full bg-rose-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {cancelling ? 'Cancelling…' : 'Confirm cancel'}
+              </button>
+            </div>
+          </div>
+        </dialog>
+      ) : null}
     </div>
   );
 }

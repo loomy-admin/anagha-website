@@ -151,7 +151,27 @@ async function main() {
   await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS tracking_url TEXT`;
   await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS packed_at TIMESTAMPTZ`;
   await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS out_for_delivery_at TIMESTAMPTZ`;
   await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS cancel_reason_code TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS cancel_reason_text TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS cancelled_by TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS refund_status TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS refund_amount TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS razorpay_refund_id TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS refund_idempotency_key TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS refund_error TEXT`;
+  await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS checkout_sessions_razorpay_refund_idx ON checkout_sessions (razorpay_refund_id) WHERE razorpay_refund_id IS NOT NULL`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS razorpay_webhook_events (
+      id TEXT PRIMARY KEY,
+      event TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
 
   await sql`
     CREATE TABLE IF NOT EXISTS cached_catalog_items (
@@ -181,6 +201,54 @@ async function main() {
   await sql`ALTER TABLE cached_catalog_items ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'available'`;
   await sql`ALTER TABLE cached_catalog_items ADD COLUMN IF NOT EXISTS sold_at TIMESTAMPTZ`;
   await sql`CREATE INDEX IF NOT EXISTS catalog_status_idx ON cached_catalog_items (status)`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS promotions (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT,
+      apply_mode TEXT NOT NULL DEFAULT 'automatic',
+      offer_type TEXT NOT NULL DEFAULT 'discount',
+      discount_type TEXT NOT NULL DEFAULT 'percent',
+      discount_value REAL NOT NULL DEFAULT 0,
+      buy_qty INTEGER,
+      get_qty INTEGER,
+      get_discount REAL,
+      scope TEXT NOT NULL DEFAULT 'all',
+      scope_values JSONB DEFAULT '[]'::jsonb,
+      min_order REAL,
+      max_discount REAL,
+      starts_at TIMESTAMPTZ,
+      ends_at TIMESTAMPTZ,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      usage_limit INTEGER,
+      per_customer_limit INTEGER,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS promotions_code_idx ON promotions (code)`;
+  await sql`CREATE INDEX IF NOT EXISTS promotions_kind_idx ON promotions (kind)`;
+  await sql`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'discount'`;
+  await sql`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS buy_qty INTEGER`;
+  await sql`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS get_qty INTEGER`;
+  await sql`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS get_discount REAL`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS promo_redemptions (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      promotion_id UUID NOT NULL,
+      customer_id UUID,
+      session_id UUID NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS promo_redemptions_session_promo_idx ON promo_redemptions (session_id, promotion_id)`;
+  await sql`CREATE INDEX IF NOT EXISTS promo_redemptions_promo_idx ON promo_redemptions (promotion_id)`;
+  await sql`CREATE INDEX IF NOT EXISTS promo_redemptions_customer_idx ON promo_redemptions (customer_id)`;
 
   console.log('Migration complete.');
   await pool.end();

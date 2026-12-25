@@ -10,10 +10,26 @@ if (!connectionString) {
   );
 }
 
+function usesSupabase(url: string) {
+  return /(?:pooler\.)?supabase\.(?:co|com)/i.test(url);
+}
+
+function withoutSslMode(url: string) {
+  return url
+    .replace(/([?&])sslmode=[^&]*/gi, '$1')
+    .replace(/[?&]$/g, '')
+    .replace(/\?&/g, '?');
+}
+
+const poolMax = Number(process.env.DATABASE_POOL_MAX || (usesSupabase(connectionString) ? 4 : 10));
+const supabase = usesSupabase(connectionString);
+
 export const pool = new Pool({
-  connectionString: connectionString || 'postgresql://127.0.0.1:9/unset',
-  max: 10,
+  // pg currently treats sslmode=require as verify-full, which rejects the Supabase pooler chain.
+  connectionString: (supabase ? withoutSslMode(connectionString) : connectionString) || 'postgresql://127.0.0.1:9/unset',
+  max: Number.isFinite(poolMax) && poolMax > 0 ? poolMax : 10,
   connectionTimeoutMillis: 10_000,
+  ssl: supabase ? { rejectUnauthorized: false } : undefined,
 });
 
 export const db = drizzle(pool, { schema });

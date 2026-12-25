@@ -123,6 +123,17 @@ export async function loadCustomerFromRequest(req: Request) {
   return rows[0] || null;
 }
 
+/** Attaches req.customer when a session cookie is valid; never blocks the request. */
+export async function attachCustomer(req: Request, _res: Response, next: NextFunction) {
+  try {
+    const customer = await loadCustomerFromRequest(req);
+    if (customer) req.customer = customer;
+  } catch {
+    // Public quote still works without a signed-in customer.
+  }
+  next();
+}
+
 /** Attaches req.customer when session valid; otherwise 401. */
 export async function requireCustomer(req: Request, res: Response, next: NextFunction) {
   try {

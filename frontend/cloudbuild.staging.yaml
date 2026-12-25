@@ -1,0 +1,23 @@
+# Staging-only frontend image. BACKEND_URL is baked into Next rewrites at build time.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg
+      - BACKEND_URL=${_BACKEND_URL}
+      - --build-arg
+      - NEXT_PUBLIC_BASE_URL=${_NEXT_PUBLIC_BASE_URL}
+      - --build-arg
+      - NEXT_PUBLIC_GOOGLE_CLIENT_ID=${_NEXT_PUBLIC_GOOGLE_CLIENT_ID}
+      - -t
+      - ${_IMAGE}
+      - .
+images:
+  - ${_IMAGE}
+options:
+  logging: CLOUD_LOGGING_ONLY
+substitutions:
+  _BACKEND_URL: ''
+  _NEXT_PUBLIC_BASE_URL: ''
+  _NEXT_PUBLIC_GOOGLE_CLIENT_ID: ''
+  _IMAGE: ''

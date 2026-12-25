@@ -6,7 +6,7 @@ import CheckoutThanks from '@/components/CheckoutThanks';
 export const dynamic = 'force-dynamic';
 
 export const metadata = {
-  title: 'Order confirmed | Anagha',
+  title: 'Order placed | Anagha',
 };
 
 export default function CheckoutThanksPage() {
@@ -17,7 +17,7 @@ export default function CheckoutThanksPage() {
         <Suspense
           fallback={
             <div className="max-w-xl mx-auto px-4 py-20 text-center text-gray-500 text-sm">
-              Confirming payment…
+              Loading your order…
             </div>
           }
         >

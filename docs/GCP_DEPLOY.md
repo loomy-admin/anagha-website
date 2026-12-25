@@ -1,5 +1,7 @@
 # Deploy Anagha on GCP (manual console)
 
+Staging uses separate Cloud Run services, a free Supabase database, and the Supabase Storage bucket on the develop project. See [STAGING.md](STAGING.md). Do not reuse the production names below for staging.
+
 No Terraform. Create each product in the Google Cloud console, then build and push the two Docker images from this repo.
 
 **Region:** `asia-south1` (Mumbai) — same as the existing Octis ERP Cloud Run service.

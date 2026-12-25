@@ -5,6 +5,7 @@ import { fetchErpPublic, getErpConfig } from './erpCatalog.js';
 import { applyWebsiteDescription, getAllWebsiteItemMeta } from './websiteItemMeta.js';
 import { getContent, setContent } from './content.js';
 import type { CatalogStatus } from './catalogStore.js';
+import { PLACED_ORDER_STATUSES } from './orderStatus.js';
 
 /** Which ERP store the website copy was last fully synced from (site_content key). */
 export const ERP_SOURCE_KEY = 'catalog_erp_source';
@@ -97,7 +98,7 @@ async function unrecordedSaleTags() {
     .from(checkoutSessions)
     .where(
       and(
-        inArray(checkoutSessions.status, ['paid', 'packed', 'shipped', 'delivered']),
+        inArray(checkoutSessions.status, PLACED_ORDER_STATUSES),
         sql`${checkoutSessions.paymentPayload}->>'erp_complete_error' IS NOT NULL`,
       ),
     );
